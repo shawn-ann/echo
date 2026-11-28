@@ -203,6 +203,45 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
     user_contents = [m["content"] for m in messages if m.get("role") == "user"]
     last = user_contents[-1] if user_contents else ""
 
+    if "TASK: DAILY_REVIEW" in system:
+        corrections = []
+        try:
+            payload = json.loads(
+                last.split("---BEGIN DATA---", 1)[1].split("---END DATA---", 1)[0]
+            )
+            corrections = payload.get("corrections") or []
+        except Exception:
+            corrections = []
+        issues = []
+        for correction in corrections:
+            for error in correction.get("errors") or []:
+                issues.append(
+                    {
+                        "pattern_key": f"mock:{error.get('type', '')}",
+                        "type": error.get("type", "语法错误"),
+                        "title": "模拟知识点",
+                        "rule": error.get("reason", "") or "模拟规则",
+                        "count": 1,
+                        "advice": "建议复习这条规则",
+                        "examples": [
+                            {
+                                "source": correction.get("source", ""),
+                                "fragment": error.get("fragment", ""),
+                                "fix": error.get("fix", ""),
+                            }
+                        ],
+                    }
+                )
+                break
+        return json.dumps(
+            {
+                "overview": "今天主要问题是时态和冠词。" if issues else "今天状态很好。",
+                "issues": issues[:3],
+                "suggestions": ["复习过去时间词的动词形式"],
+            },
+            ensure_ascii=False,
+        )
+
     if "You are an English coach" in system:
         return _coach_mock_response(last)
 

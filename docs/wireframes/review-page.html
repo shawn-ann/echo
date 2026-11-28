@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Echo · 复盘页线框图</title>
+  <style>
+    :root {
+      --green: #0ca678;
+      --green-dark: #0a7053;
+      --bg: #f8f9fa;
+      --border: #dee2e6;
+      --text: #212529;
+      --muted: #868e96;
+      --red: #c92a2a;
+      --orange: #e8590c;
+      --purple: #7048e8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--text);
+      background: #e9ecef;
+    }
+    .wire-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 18px;
+      background: #212529;
+      color: #fff;
+      font-size: 13px;
+    }
+    .wire-toolbar strong { font-weight: 600; }
+    .wire-toolbar span { color: #adb5bd; }
+    .wire-toolbar .tabs { display: flex; gap: 6px; margin-left: auto; }
+    .wire-toolbar button {
+      border: 1px solid #495057;
+      background: #343a40;
+      color: #ced4da;
+      border-radius: 6px;
+      padding: 5px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .wire-toolbar button.active { background: var(--green); border-color: var(--green); color: #fff; }
+    .screen {
+      height: calc(100vh - 44px);
+      display: flex;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .sidebar {
+      width: 200px;
+      flex: 0 0 200px;
+      background: #fff;
+      border-right: 1px solid var(--border);
+      padding: 16px 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; padding: 0 4px 18px; }
+    .logo {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: var(--green); color: #fff; display: grid; place-items: center;
+      font-size: 12px; font-weight: 700;
+    }
+    .brand-name { color: var(--green-dark); font-weight: 600; }
+    .nav-item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 9px 12px; border-radius: 8px; font-size: 14px; color: #495057;
+      margin-bottom: 4px;
+    }
+    .nav-item.active { background: var(--green); color: #fff; font-weight: 500; }
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .app-header {
+      height: 56px; flex: 0 0 56px; background: #fff; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 24px;
+    }
+    .app-title { font-weight: 600; font-size: 14px; }
+    .user { display: flex; align-items: center; gap: 12px; font-size: 14px; color: #495057; }
+    .logout { border: 1px solid #ced4da; background: #fff; border-radius: 8px; padding: 6px 12px; font-size: 13px; }
+    .scroll { flex: 1; overflow-y: auto; }
+    .content { width: min(880px, calc(100% - 48px)); margin: 0 auto; padding: 20px 0 120px; }
+    .datebar {
+      display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
+    }
+    .date-title { font-size: 18px; font-weight: 650; }
+    .date-sub { font-size: 12px; color: var(--muted); }
+    .ghost-btn, .primary-btn, .soft-btn {
+      border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+    }
+    .ghost-btn { border: 1px solid #ced4da; background: #fff; color: #343a40; }
+    .soft-btn { border: 1px solid #b2f2e5; background: #e6fcf5; color: var(--green-dark); }
+    .primary-btn { border: 1px solid var(--green); background: var(--green); color: #fff; font-weight: 500; }
+    .primary-btn:disabled { background: #99f0d8; border-color: #99f0d8; color: #fff; }
+    .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .stat {
+      background: #fff; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 14px; font-size: 13px; color: #495057;
+    }
+    .stat b { color: var(--text); font-size: 16px; }
+    .card {
+      background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    }
+    .card + .card { margin-top: 12px; }
+    .card-title { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+    .summary-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+    .summary-copy { color: #495057; font-size: 14px; line-height: 1.7; margin: 0; }
+    .summary-empty { text-align: center; padding: 26px 12px; }
+    .summary-empty .icon { font-size: 26px; margin-bottom: 6px; }
+    .summary-empty h3 { margin: 0 0 6px; font-size: 15px; }
+    .summary-empty p { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
+    .issue-list { margin: 0; padding: 0; list-style: none; }
+    .issue {
+      display: flex; gap: 12px; padding: 10px 0; border-top: 1px solid #f1f3f5;
+    }
+    .issue:first-child { border-top: 0; }
+    .rank {
+      width: 22px; height: 22px; border-radius: 999px; background: #f1f3f5;
+      display: grid; place-items: center; font-size: 12px; color: #495057; flex: 0 0 22px;
+    }
+    .issue-main { min-width: 0; flex: 1; }
+    .issue-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .type { font-weight: 600; font-size: 14px; }
+    .count { font-size: 12px; color: var(--red); background: #fff5f5; border-radius: 999px; padding: 2px 8px; }
+    .example {
+      margin: 6px 0 0; color: #495057; font-size: 13px; line-height: 1.6;
+      background: #f8f9fa; border-left: 3px solid #ced4da; padding: 6px 10px; border-radius: 0 6px 6px 0;
+    }
+    .advice { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+    .examples { margin-top: 6px; display: grid; gap: 4px; }
+    .examples .example { margin: 0; }
+    .link-btn {
+      margin-top: 6px; border: 0; background: transparent; padding: 0;
+      color: var(--green-dark); font-size: 12px; cursor: pointer;
+    }
+    .kp-count { color: var(--red); font-size: 12px; margin-left: 6px; }
+    .kp-examples { margin: 8px 0 0; padding: 0; list-style: none; }
+    .kp-examples li {
+      font-size: 12px; color: #495057; padding: 5px 8px; background: #f8f9fa;
+      border-radius: 6px; margin-top: 4px;
+    }
+    .suggestions { margin: 8px 0 0; padding-left: 18px; color: #495057; font-size: 13px; line-height: 1.8; }
+    .kp-grid { display: grid; gap: 10px; }
+    .kp {
+      border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+    .kp-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+    .kp-title { font-weight: 600; font-size: 14px; margin: 0; }
+    .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .badge.new { background: #e6fcf5; color: var(--green-dark); }
+    .badge.existing { background: #f3f0ff; color: var(--purple); }
+    .kp-rule { margin: 6px 0; color: #495057; font-size: 13px; line-height: 1.7; }
+    .kp-source { margin: 0; font-size: 12px; color: var(--muted); }
+    .kp-source b { color: #495057; font-weight: 500; }
+    .kp-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    .kp-actions button { font-size: 12px; padding: 5px 9px; }
+    .records-head { display: flex; justify-content: space-between; align-items: baseline; margin: 18px 0 8px; }
+    .records-head h2 { font-size: 15px; margin: 0; }
+    .records-head span { color: var(--muted); font-size: 12px; }
+    .record { border: 1px solid var(--border); background: #fff; border-radius: 12px; padding: 14px; }
+    .record + .record { margin-top: 10px; }
+    .record-source { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+    .error-row { border-left: 3px solid #fa5252; padding: 6px 10px; background: #fff; border-radius: 0 6px 6px 0; margin-top: 6px; }
+    .error-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+    .sev { background: #fa5252; color: #fff; padding: 1px 6px; border-radius: 4px; }
+    .frag { color: var(--red); text-decoration: line-through; font-weight: 500; }
+    .fix { color: #2b8a3e; font-weight: 500; }
+    .reason { margin: 4px 0 0; font-size: 12px; color: #495057; }
+    .rewrites { display: grid; gap: 8px; margin-top: 10px; }
+    .rewrite { border: 1px dashed var(--green); background: #f0fdfa; border-radius: 8px; padding: 9px 10px; font-size: 13px; }
+    .rewrite-label { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+    .formal { color: var(--purple); }
+    .casual { color: #0b7285; }
+    .minimal { color: #2b8a3e; }
+    .stale-banner {
+      display: flex; gap: 10px; align-items: center; justify-content: space-between;
+      background: #fff9db; border: 1px solid #ffd43b; color: #8a6d00;
+      border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 12px;
+    }
+    .muted { color: var(--muted); }
+    .state { display: none; }
+    .state.active { display: block; }
+    .note {
+      margin-top: 18px; padding: 12px 14px; border-radius: 10px;
+      background: #fff; border: 1px dashed #adb5bd; color: #495057; font-size: 12px; line-height: 1.8;
+    }
+    .note b { color: #212529; }
+  </style>
+</head>
+<body>
+  <div class="wire-toolbar">
+    <strong>Echo 复盘页线框图</strong>
+    <span>桌面端 · 三种状态</span>
+    <div class="tabs">
+      <button data-target="state-empty" class="active">状态 1：未生成</button>
+      <button data-target="state-done">状态 2：已生成</button>
+      <button data-target="state-stale">状态 3：有新记录</button>
+    </div>
+  </div>
+
+  <div class="screen">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">E</div>
+        <div class="brand-name">Echo</div>
+      </div>
+      <div class="nav-item">✏️ 纠错</div>
+      <div class="nav-item">🎓 Coach</div>
+      <div class="nav-item active">📊 复盘</div>
+    </aside>
+
+    <div class="main">
+      <header class="app-header">
+        <div class="app-title">复盘</div>
+        <div class="user">
+          <span>shawn</span>
+          <button class="logout">退出</button>
+        </div>
+      </header>
+
+      <div class="scroll">
+        <div class="content">
+          <div class="datebar">
+            <button class="ghost-btn">‹</button>
+            <div>
+              <div class="date-title">2026年11月28日 周六</div>
+              <div class="date-sub">按本地时区统计</div>
+            </div>
+            <button class="ghost-btn">›</button>
+            <button class="soft-btn">今天</button>
+            <button class="ghost-btn">选择日期</button>
+          </div>
+
+          <div class="stats">
+            <div class="stat"><b>12</b> 次纠错</div>
+            <div class="stat"><b>18</b> 个错误</div>
+          </div>
+
+          <!-- 状态 1：未生成 -->
+          <section class="state active" id="state-empty">
+            <div class="card">
+              <div class="card-title">今日复盘</div>
+              <div class="summary-empty">
+                <div class="icon">📝</div>
+                <h3>先看看今天的纠错记录</h3>
+                <p>确认记录无误后，生成当天总结和知识点候选。</p>
+                <button class="primary-btn">生成今日复盘</button>
+              </div>
+            </div>
+
+            <div class="records-head">
+              <h2>当天纠错记录</h2>
+              <span>12 条 · 按时间排序</span>
+            </div>
+            <div class="record">
+              <p class="record-source">Yesterday I go to school.</p>
+              <div class="error-row">
+                <div class="error-top">
+                  <span class="sev">Major</span>
+                  <span>时态错误</span>
+                  <span class="frag">go</span>
+                  <span class="muted">→</span>
+                  <span class="fix">went</span>
+                </div>
+                <p class="reason">句中有 yesterday，动词应用过去式。</p>
+              </div>
+              <div class="rewrites">
+                <div class="rewrite"><div class="rewrite-label formal">🎩 正式表达</div>Yesterday I went to school.</div>
+                <div class="rewrite"><div class="rewrite-label casual">💬 日常表达</div>I went to school yesterday.</div>
+                <div class="rewrite"><div class="rewrite-label minimal">✏️ 最小修正</div>Yesterday I went to school.</div>
+              </div>
+            </div>
+            <div class="record">
+              <p class="record-source">I am interested in read English books.</p>
+              <div class="error-row">
+                <div class="error-top">
+                  <span class="sev">Major</span>
+                  <span>动词形式错误</span>
+                  <span class="frag">read</span>
+                  <span class="muted">→</span>
+                  <span class="fix">reading</span>
+                </div>
+                <p class="reason">介词 in 后应接动名词。</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 状态 2：已生成 -->
+          <section class="state" id="state-done">
+            <div class="card">
+              <div class="summary-head">
+                <div>
+                  <div class="card-title">今日总结</div>
+                  <p class="summary-copy">
+                    今天共 12 次纠错，主要问题集中在时态、冠词和搭配。
+                    你已经能表达完整意思，接下来优先修正过去时间词的动词形式。
+                  </p>
+                </div>
+                <button class="ghost-btn">重新生成</button>
+              </div>
+              <ul class="issue-list" style="margin-top: 12px;">
+                <li class="issue">
+                  <div class="rank">1</div>
+                  <div class="issue-main">
+                    <div class="issue-line"><span class="type">时态错误</span><span class="count">5 次</span></div>
+                    <div class="examples">
+                      <p class="example">Yesterday I go to school. <span class="muted">go → went</span></p>
+                      <p class="example">Last week I go to the park. <span class="muted">go → went</span></p>
+                    </div>
+                    <button class="link-btn">展开其余 3 条</button>
+                    <p class="advice">看到 yesterday 等过去时间词时，先检查动词过去式。</p>
+                  </div>
+                </li>
+                <li class="issue">
+                  <div class="rank">2</div>
+                  <div class="issue-main">
+                    <div class="issue-line"><span class="type">冠词缺失</span><span class="count">4 次</span></div>
+                    <p class="example">I created a new ticket regarding Job Refactor Phase3.</p>
+                    <p class="advice">可数名词单数前通常需要 a / an / the。</p>
+                  </div>
+                </li>
+                <li class="issue">
+                  <div class="rank">3</div>
+                  <div class="issue-main">
+                    <div class="issue-line"><span class="type">中式直译</span><span class="count">3 次</span></div>
+                    <p class="example">open the light</p>
+                    <p class="advice">灯和电器用 turn on / turn off。</p>
+                  </div>
+                </li>
+              </ul>
+              <div style="margin-top: 12px;">
+                <div class="card-title">建议练习</div>
+                <ul class="suggestions">
+                  <li>过去时间词 + 动词过去式（含不规则动词）</li>
+                  <li>可数名词前的 a / an / the</li>
+                  <li>技术表达中的动词搭配：open / turn on / enable</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="card" style="margin-top: 12px;">
+              <div class="card-title">今天识别到的知识点 <span class="badge new">3 个候选</span></div>
+              <div class="kp-grid">
+                <div class="kp">
+                  <div class="kp-head">
+                    <h3 class="kp-title">过去时间要用过去式</h3>
+                    <span class="badge new">新知识点</span>
+                  </div>
+                  <p class="kp-rule">句中出现 yesterday / last week 等过去时间词时，谓语动词使用过去式。<span class="kp-count">今天出现 5 次</span></p>
+                  <ul class="kp-examples">
+                    <li>Yesterday I go to school.</li>
+                    <li>Last week I go to the park.</li>
+                  </ul>
+                  <button class="link-btn">展开全部 5 条</button>
+                  <div class="kp-actions">
+                    <span class="badge existing">✓ 已加入知识库</span>
+                    <button class="ghost-btn">加入错题集</button>
+                    <button class="ghost-btn">忽略</button>
+                  </div>
+                </div>
+                <div class="kp">
+                  <div class="kp-head">
+                    <h3 class="kp-title">可数名词单数前需要冠词</h3>
+                    <span class="badge existing">已在知识库 · 累计 7 次</span>
+                  </div>
+                  <p class="kp-rule">单数可数名词前通常需要 a / an / the，除非有其它限定词。</p>
+                  <p class="kp-source">今天新增例子：<b>I created a new ticket regarding Job Refactor Phase3.</b></p>
+                  <div class="kp-actions">
+                    <button class="soft-btn">查看文章</button>
+                    <button class="ghost-btn">加入错题集</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="records-head">
+              <h2>当天纠错记录</h2>
+              <span>12 条 · 可折叠</span>
+            </div>
+            <div class="record">
+              <p class="record-source">Yesterday I go to school.</p>
+              <div class="error-row">
+                <div class="error-top">
+                  <span class="sev">Major</span><span>时态错误</span>
+                  <span class="frag">go</span><span class="muted">→</span><span class="fix">went</span>
+                </div>
+                <p class="reason">句中有 yesterday，动词应用过去式。</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 状态 3：有新记录 -->
+          <section class="state" id="state-stale">
+            <div class="stale-banner">
+              <span>当天新增了 2 条纠错，当前总结可能已过期。</span>
+              <button class="primary-btn">重新生成</button>
+            </div>
+            <div class="card">
+              <div class="summary-head">
+                <div>
+                  <div class="card-title">今日总结（上次生成于 20:14）</div>
+                  <p class="summary-copy">今天主要问题集中在时态和冠词。上次识别到 3 个知识点候选。新增记录后，建议重新生成以覆盖最新内容。</p>
+                </div>
+                <button class="ghost-btn">重新生成</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="note">
+            <b>说明：</b>
+            状态 1 只展示当天记录，不提前展示候选数；状态 2 生成后才显示知识点候选数量；
+            状态 3 当天新增纠错后提示重新生成，不自动消费 LLM。
+            知识点全局去重，候选卡片保留来源原句；加入知识库后原地显示“已加入知识库”。
+            同一错误多次出现时，总结区聚合为一条并显示次数，例句默认展示 2 条、可展开全部；
+            当天记录区仍保留每一次完整实例。
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const buttons = document.querySelectorAll('.tabs button');
+    const states = document.querySelectorAll('.state');
+    buttons.forEach((button) => {
+      button.addEventListener('click', () => {
+        buttons.forEach((item) => item.classList.toggle('active', item === button));
+        states.forEach((state) => {
+          state.classList.toggle('active', state.id === button.dataset.target);
+        });
+      });
+    });
+  </script>
+</body>
+</html>

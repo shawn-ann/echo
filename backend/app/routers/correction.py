@@ -62,10 +62,18 @@ async def correction_stream(
 async def list_corrections(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
-    limit: int = Query(default=10, ge=1, le=50),
+    limit: int = Query(default=10, ge=1, le=100),
     before: str | None = Query(default=None),
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = Query(default=None),
 ):
     stmt = select(Correction).where(Correction.user_id == user.id)
+    if from_:
+        start = datetime.fromisoformat(from_.replace("Z", "+00:00"))
+        stmt = stmt.where(Correction.created_at >= start)
+    if to:
+        end = datetime.fromisoformat(to.replace("Z", "+00:00"))
+        stmt = stmt.where(Correction.created_at < end)
     if before:
         cursor_created_at, cursor_id = _decode_cursor(before)
         stmt = stmt.where(

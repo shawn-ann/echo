@@ -190,3 +190,20 @@ export function normalizeStoredReport(report: StoredCorrection['report']): Corre
     rewrites: rewrites as CorrectionReport['rewrites'],
   }
 }
+
+
+export async function fetchCorrectionsRange(
+  from: string,
+  to: string,
+  limit = 100,
+): Promise<StoredCorrection[]> {
+  const params = new URLSearchParams({
+    from,
+    to,
+    limit: String(limit),
+  })
+  const data = await http.get<{ corrections: StoredCorrection[] }>(
+    `/corrections?${params.toString()}`,
+  )
+  return data.corrections
+}

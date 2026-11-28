@@ -5,6 +5,7 @@ import AppLayout from '@/components/AppLayout'
 import CoachPage from '@/pages/CoachPage'
 import CorrectionStreamPage from '@/pages/CorrectionStreamPage'
 import Login from '@/pages/Login'
+import ReviewPage from '@/pages/ReviewPage'
 import { useAuth } from '@/store/auth-context'
 import { AuthProvider } from '@/store/auth'
 
@@ -31,6 +32,7 @@ export default function App() {
                 element={<Navigate to="/correction/stream" replace />}
               />
               <Route path="/coach" element={<CoachPage />} />
+              <Route path="/review" element={<ReviewPage />} />
             </Route>
           </Route>
           <Route path="*" element={<RootRedirect />} />

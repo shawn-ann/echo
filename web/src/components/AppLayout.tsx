@@ -9,7 +9,11 @@ export default function AppLayout() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const { pathname } = useLocation()
-  const pageTitle = pathname.startsWith('/correction') ? '纠错' : ''
+  const pageTitle = pathname.startsWith('/correction')
+    ? '纠错'
+    : pathname.startsWith('/review')
+      ? '复盘'
+      : ''
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   async function handleLogout() {

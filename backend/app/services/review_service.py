@@ -1,0 +1,282 @@
+import logging
+import uuid
+from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.correction import Correction
+from app.models.review import DailyReview, KnowledgePoint, Mistake
+from app.prompts.review_prompt import build_review_messages
+from app.schemas.review import ReviewIssue, ReviewSummary
+from app.services.llm_client import LLMClient
+
+logger = logging.getLogger(__name__)
+
+
+def day_range(day: date, tz_name: str) -> tuple[datetime, datetime]:
+    tz = ZoneInfo(tz_name)
+    start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+    end = datetime.combine(day, time.max, tzinfo=tz).astimezone(timezone.utc)
+    return start, end
+
+
+def _compact(corrections: list[Correction]) -> list[dict]:
+    payload = []
+    for correction in corrections:
+        errors = (correction.report or {}).get("errors") or []
+        payload.append(
+            {
+                "source": correction.source_text,
+                "errors": [
+                    {
+                        "severity": error.get("severity", ""),
+                        "type": error.get("type", ""),
+                        "fragment": error.get("fragment", ""),
+                        "fix": error.get("fix", ""),
+                        "reason": error.get("reason", ""),
+                    }
+                    for error in errors
+                ],
+            }
+        )
+    return payload
+
+
+async def _day_stats(
+    session: AsyncSession, user_id: uuid.UUID, start: datetime, end: datetime
+) -> tuple[list[Correction], int, int, datetime | None]:
+    corrections = list(
+        (
+            await session.execute(
+                select(Correction)
+                .where(
+                    Correction.user_id == user_id,
+                    Correction.created_at >= start,
+                    Correction.created_at <= end,
+                )
+                .order_by(Correction.created_at.asc())
+            )
+        ).scalars()
+    )
+    error_count = sum(
+        len((correction.report or {}).get("errors") or []) for correction in corrections
+    )
+    last_at = corrections[-1].created_at if corrections else None
+    return corrections, len(corrections), error_count, last_at
+
+
+async def get_daily_review(
+    session: AsyncSession, user_id: uuid.UUID, day: date, tz_name: str
+) -> tuple[DailyReview | None, int, int, bool]:
+    start, end = day_range(day, tz_name)
+    _corrections, count, error_count, last_at = await _day_stats(
+        session, user_id, start, end
+    )
+    review = await session.scalar(
+        select(DailyReview).where(
+            DailyReview.user_id == user_id,
+            DailyReview.review_date == day,
+            DailyReview.timezone == tz_name,
+        )
+    )
+    stale = bool(
+        review
+        and (
+            review.correction_count != count
+            or review.error_count != error_count
+            or (last_at and review.source_last_at and last_at > review.source_last_at)
+        )
+    )
+    return review, count, error_count, stale
+
+
+def _attach_correction_ids(
+    summary: ReviewSummary, corrections: list[Correction]
+) -> ReviewSummary:
+    by_source = {correction.source_text: correction.id for correction in corrections}
+    for issue in summary.issues:
+        examples = []
+        seen = set()
+        for example in issue.examples:
+            key = (example.source, example.fragment, example.fix)
+            if key in seen or example.source not in by_source:
+                continue
+            seen.add(key)
+            example.correction_id = by_source[example.source]
+            examples.append(example)
+            if len(examples) >= 3:
+                break
+        issue.examples = examples
+    return summary
+
+
+async def generate_daily_review(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    day: date,
+    tz_name: str,
+    llm: LLMClient,
+) -> tuple[DailyReview, int, int]:
+    start, end = day_range(day, tz_name)
+    corrections, count, error_count, last_at = await _day_stats(
+        session, user_id, start, end
+    )
+    if not corrections:
+        raise ValueError("当天没有纠错记录")
+
+    raw = await llm.complete(
+        build_review_messages(day.isoformat(), _compact(corrections)),
+        thinking=False,
+        json_mode=True,
+        reasoning_effort="low",
+    )
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.startswith("json"):
+            text = text[4:].lstrip()
+    import json
+
+    summary = ReviewSummary.model_validate(json.loads(text))
+    summary = _attach_correction_ids(summary, corrections)
+
+    keys = [issue.pattern_key for issue in summary.issues]
+    existing = {}
+    if keys:
+        rows = (
+            await session.execute(
+                select(KnowledgePoint).where(
+                    KnowledgePoint.user_id == user_id,
+                    KnowledgePoint.pattern_key.in_(keys),
+                )
+            )
+        ).scalars()
+        existing = {row.pattern_key: row for row in rows}
+    for issue in summary.issues:
+        point = existing.get(issue.pattern_key)
+        if point:
+            issue.status = "existing"
+            issue.knowledge_point_id = point.id
+        else:
+            issue.status = "pending"
+
+    review = await session.scalar(
+        select(DailyReview).where(
+            DailyReview.user_id == user_id,
+            DailyReview.review_date == day,
+            DailyReview.timezone == tz_name,
+        )
+    )
+    summary_data = summary.model_dump(mode="json")
+    if review is None:
+        review = DailyReview(
+            user_id=user_id,
+            review_date=day,
+            timezone=tz_name,
+            summary=summary_data,
+        )
+        session.add(review)
+    else:
+        review.summary = summary_data
+    review.correction_count = count
+    review.error_count = error_count
+    review.source_last_at = last_at
+    review.model = None
+    await session.commit()
+    await session.refresh(review)
+    return review, count, error_count
+
+
+def _merge_examples(existing: list[dict], new: list[dict]) -> list[dict]:
+    merged: list[dict] = []
+    seen = set()
+    for example in [*existing, *new]:
+        key = (example.get("source"), example.get("fragment"), example.get("fix"))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(example)
+        if len(merged) >= 5:
+            break
+    return merged
+
+
+async def apply_candidate(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    day: date,
+    tz_name: str,
+    index: int,
+    action: str,
+) -> DailyReview:
+    review = await session.scalar(
+        select(DailyReview).where(
+            DailyReview.user_id == user_id,
+            DailyReview.review_date == day,
+            DailyReview.timezone == tz_name,
+        )
+    )
+    if review is None:
+        raise ValueError("复盘不存在")
+    summary = ReviewSummary.model_validate(review.summary)
+    if index >= len(summary.issues):
+        raise ValueError("知识点候选不存在")
+    issue = summary.issues[index]
+    if action == "ignore":
+        issue.status = "ignored"
+    elif action == "knowledge":
+        point = await session.scalar(
+            select(KnowledgePoint).where(
+                KnowledgePoint.user_id == user_id,
+                KnowledgePoint.pattern_key == issue.pattern_key,
+            )
+        )
+        now = datetime.now(timezone.utc)
+        examples = [example.model_dump(mode="json") for example in issue.examples]
+        if point is None:
+            point = KnowledgePoint(
+                user_id=user_id,
+                pattern_key=issue.pattern_key,
+                title=issue.title,
+                rule=issue.rule,
+                error_type=issue.type,
+                examples=examples,
+                occurrence_count=issue.count,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+            session.add(point)
+            await session.flush()
+        else:
+            point.occurrence_count += issue.count
+            point.last_seen_at = now
+            point.examples = _merge_examples(point.examples, examples)
+        issue.knowledge_point_id = point.id
+        issue.status = "added"
+    elif action == "mistakes":
+        for example in issue.examples:
+            session.add(
+                Mistake(
+                    user_id=user_id,
+                    correction_id=example.correction_id,
+                    knowledge_point_id=issue.knowledge_point_id,
+                    error_type=issue.type,
+                    source_text=example.source,
+                    fragment=example.fragment,
+                    fix=example.fix,
+                    reason=issue.advice,
+                )
+            )
+        issue.status = "mistakes"
+    review.summary = summary.model_dump(mode="json")
+    await session.commit()
+    await session.refresh(review)
+    return review
+
+
+def serialize_review(review: DailyReview | None, *, generated_at=None):
+    if review is None:
+        return None
+    return ReviewSummary.model_validate(review.summary)
