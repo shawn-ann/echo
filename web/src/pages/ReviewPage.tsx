@@ -245,9 +245,6 @@ export default function ReviewPage() {
                             <span className="text-sm font-semibold text-[#212529]">
                               {issue.title}
                             </span>
-                            <span className="rounded-full bg-[#fff5f5] px-2 py-0.5 text-xs text-[#c92a2a]">
-                              {issue.count} 次
-                            </span>
                           </div>
                           <div className="mt-2 space-y-1">
                             {examples.map((example, exampleIndex) => (
@@ -403,10 +400,7 @@ function KnowledgeCard({
           </span>
         )}
       </div>
-      <p className="mt-1 text-xs leading-5 text-[#495057]">
-        {issue.rule}
-        <span className="ml-1 text-[#c92a2a]">今天出现 {issue.count} 次</span>
-      </p>
+      <p className="mt-1 text-xs leading-5 text-[#495057]">{issue.rule}</p>
       <ul className="mt-2 space-y-1">
         {examples.map((example, exampleIndex) => (
           <li
