@@ -363,7 +363,7 @@ idle → locating → errors_shown → rewriting → done
 | Minimal 过度修改 | 手动冒烟观察，记录 diff | 加跨度级一致性校验 |
 | Fluency 引入新事实 | 手动冒烟标记 | 提示词加负向约束 + 评测 |
 | 无认证/无限流 | 仅本地使用 | 回迁前必须补 |
-| SSE 代理缓冲 | 本地直连不涉及 | 上线前改 nginx/Caddy 配置 |
+| SSE 代理缓冲 | 本地直连不涉及 | 已在上线配置：宿主 nginx 与 web 容器 nginx 两跳均 `proxy_buffering off` |
 | LangGraph 依赖 | 锁版本，仅本分支 | 若不回迁则移除 |
 | 原文多段重复 / 模型幻觉 fragment | MVP 不做 span，只按 `fragment` 展示；`fragment` 不是原文精确子串就丢弃 | 见 §12.1 |
 

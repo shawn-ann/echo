@@ -4,6 +4,8 @@
 
 **当前生产方式**：服务器本地构建，手动执行 `deploy/update.sh`；80/443 由宿主 nginx 提供，不再使用 Caddy。
 
+**线上现状（2026-12）**：Caddy 已移除；`web` 绑定 `127.0.0.1:8080`；`/etc/nginx/conf.d/echo.conf` 由 `deploy/setup-nginx.sh` 通过 `certbot --nginx` 生成（Let's Encrypt 证书，自动续期由 certbot 负责）。
+
 ## 架构
 
 ```
@@ -71,7 +73,7 @@ certbot --version
 检查端口与 SELinux：
 
 ```bash
-ss -lntp | grep -E ':(80|443)\b'   # 首次上线前这里应仍被 Caddy 占用
+ss -lntp | grep -E ':(80|443)\b'   # 从 Caddy 迁移时这里应为空；全新部署时占用者是 nginx
 systemctl status firewalld         # 若在跑，放行 80/443
 getenforce                         # 若为 Enforcing，容器反代需要：
 # setsebool -P httpd_can_network_connect 1
@@ -106,86 +108,74 @@ cp deploy/.env.example .env    # 填 DB_PASSWORD / LLM_*
 
 ## 二、首次上线（严格按顺序执行）
 
-> 顺序不能颠倒：先让容器监听 8080，再签证书，最后加载 443 站点。Caddy 未停时 nginx 无法绑定 80/443。
+> 顺序不能颠倒：先让容器监听 8080，再配置站点与证书。若从旧的 Caddy 架构迁移，Caddy 未停时 nginx 无法绑定 80/443。
 
-### 1. 构建并启动容器（同时移除旧 Caddy）
+### 1. 构建并启动容器
 
 ```bash
 /root/echo/deploy/update.sh
 ```
 
-`up -d --remove-orphans` 会移除旧的 `proxy` 容器，80/443 随之释放。
+`up -d --remove-orphans` 会移除已删除的服务（如旧的 `proxy`），80/443 随之释放。
 
 ### 2. 确认回环端口已监听
 
 ```bash
 curl -sf http://127.0.0.1:8080/ >/dev/null && echo "web ok"
-ss -lntp | grep -E ':(80|443)\b'   # 这里应为空
+ss -lntp | grep -E ':(80|443)\b'   # 迁移场景下这里应为空
 ```
 
-### 3. 用 bootstrap 配置占用 80，签发证书
+### 3. 配置站点并签发证书（推荐：一条命令）
 
 ```bash
-mkdir -p /var/www/certbot
-cp /root/echo/deploy/nginx/echo.bootstrap.conf /etc/nginx/conf.d/echo.conf
-nginx -t && systemctl reload nginx
-
-# 确认解析已生效：dig +short echo.hootooa.com 应返回本机 IP
-certbot certonly --webroot -w /var/www/certbot \
-  -d echo.hootooa.com \
-  --email 你的邮箱 --agree-tos --no-eff-email
+cd /root/echo
+deploy/setup-nginx.sh echo.hootooa.com you@example.com
 ```
 
-证书会落在 `/etc/letsencrypt/live/echo.hootooa.com/`，与正式配置的默认路径一致。
+脚本会：安装 certbot 与 nginx 插件 → 写入 HTTP-only 站点（`echo.http.conf`）→ `certbot --nginx --redirect` 自动补 443 与证书 → `nginx -t` + reload + `https://域名/api/v1/health` 检查。可重复执行，已有证书配置时不会覆盖。
 
-### 4. 换成正式站点配置
+> 前提：DNS 的 A 记录已指向本机，安全组放行 80/443。**证书签发只用 80，443 被安全组挡住时脚本仍可能通过（服务器本机访问公网 IP 可命中本地回环），但外部浏览器打不开**；上线后务必从外网验证一次。
 
-```bash
-test -r /etc/letsencrypt/live/echo.hootooa.com/fullchain.pem || echo "证书缺失，先完成第 3 步"
-cp /root/echo/deploy/nginx/echo.conf /etc/nginx/conf.d/echo.conf
-nginx -t && systemctl reload nginx
-```
-
-> 如果证书不在默认路径，先改 `echo.conf` 里的 `ssl_certificate` / `ssl_certificate_key` 再 reload。
-
-### 5. 验证
+### 4. 验证
 
 ```bash
 curl -I https://echo.hootooa.com            # 200
 curl https://echo.hootooa.com/api/v1/health # {"status":"ok","db":"connected"}
 ```
 
-浏览器登录（`shawn`，密码见 `backend/app/core/config.py` 的 `SEED_PASSWORD`），发一条英文，确认结果**逐段流式**出现。
+再从**你自己的电脑**访问一次（排除安全组/本地代理问题），登录（`shawn`，密码见 `backend/app/core/config.py` 的 `SEED_PASSWORD`），发一条英文，确认结果**逐段流式**出现。
 
-### 备选：用 `certbot --nginx` 自动加 TLS
-
-不想手动填证书路径时，可以用这一套（效果同样是 80 → 443 + 反代到 8080）。仓库已封装成脚本：
+### 备选 A：bootstrap + `certbot certonly`（不修改站点文件）
 
 ```bash
-cd /root/echo
-git fetch origin master && git reset --hard FETCH_HEAD   # 只同步配置，无需重建镜像
-deploy/setup-nginx.sh echo.hootooa.com you@example.com
+mkdir -p /var/www/certbot
+cp deploy/nginx/echo.bootstrap.conf /etc/nginx/conf.d/echo.conf
+nginx -t && systemctl reload nginx
+
+certbot certonly --webroot -w /var/www/certbot \
+  -d echo.hootooa.com --email 你的邮箱 --agree-tos --no-eff-email
+
+cp deploy/nginx/echo.conf /etc/nginx/conf.d/echo.conf
+nginx -t && systemctl reload nginx
 ```
 
-脚本做四件事：安装 certbot 与 nginx 插件 → 写入 HTTP-only 站点 → `certbot --nginx --redirect` 自动补 443 与证书 → `nginx -t` + reload + 健康检查。可重复执行，已有证书配置时不会覆盖。
+证书落在 `/etc/letsencrypt/live/echo.hootooa.com/`，与 `echo.conf` 的默认路径一致；路径不同时先改 `ssl_certificate*` 再 reload。
 
-等价的展开命令：
+### 备选 B：手工执行 `certbot --nginx`
 
 ```bash
-# nginx 插件
 dnf install -y python3-certbot-nginx \
   || python3 -m pip install -U certbot-nginx --break-system-packages
 
 # 先放 HTTP-only 站点，nginx -t 必须通过，certbot 才有可挂载的 vhost
-cp /root/echo/deploy/nginx/echo.http.conf /etc/nginx/conf.d/echo.conf
+cp deploy/nginx/echo.http.conf /etc/nginx/conf.d/echo.conf
 nginx -t && systemctl reload nginx
 
-# certbot 自动补 443 段、证书路径和 80 跳转
 certbot --nginx -d echo.hootooa.com --redirect
 nginx -t && systemctl reload nginx
 ```
 
-注意：这种方式下 `/etc/nginx/conf.d/echo.conf` 由 certbot 改写，**不要再用 `echo.conf` 模板覆盖**，否则证书路径会回到占位值、`nginx -t` 失败。`update.sh` 不会碰 `/etc/nginx`，正常更新不受影响。
+注意：用 `certbot --nginx` 后，`/etc/nginx/conf.d/echo.conf` 由 certbot 改写，**不要再用 `echo.conf` 模板覆盖**，否则证书路径会回到占位值、`nginx -t` 失败。`update.sh` 不会碰 `/etc/nginx`，正常更新不受影响。
 
 ## 三、证书续期
 
@@ -231,7 +221,11 @@ crontab -e
 gunzip -c /var/backups/echo/echo-YYYYMMDD-HHMMSS.sql.gz | docker exec -i <db容器名> psql -U echo -d echo
 ```
 
-`backup.sh` 默认 `DB_CONTAINER=echo-db-1`，请用 `docker compose ps` 核对实际容器名（当前可能是 `deploy-db-1`），不一致时在 crontab 里加 `DB_CONTAINER=<实际名>`。
+`backup.sh` 会通过 compose 自动定位 db 容器（当前为 `deploy-db-1`），也可用 `DB_CONTAINER=<名称或ID>` 覆盖。手动验证一次：
+
+```bash
+/root/echo/deploy/backup.sh && ls -lh /var/backups/echo | tail -3
+```
 
 ## 六、回滚
 

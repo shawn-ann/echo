@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 服务器本地构建并重启（不使用 GitHub Actions / ACR）。
+# 服务器本地构建并重启，不依赖 GitHub Actions / ACR（Actions 仅手动备用）。
 # 用法：在服务器上执行
 #   /root/echo/deploy/update.sh
 set -euo pipefail

@@ -15,8 +15,8 @@ agent: build
 1. 导航到 http://localhost:5173/login，快照确认登录表单（用户名 / 密码 / 登录按钮）渲染正常
 2. 空用户名提交 → 应提示「请输入用户名」且不跳转
 3. 空密码提交 → 应提示「请输入密码」
-4. 错误密码（demo / wrong）→ 应提示「用户名或密码错误」，密码框清空、用户名保留
-5. 正确账号（demo / demo1234）登录 → 应进入 /correction，导航栏显示 demo 与「退出」
+4. 错误密码（shawn / wrong）→ 应提示「用户名或密码错误」，密码框清空、用户名保留
+5. 正确账号（shawn / shawn!QAZ1qaz）登录 → 应进入 /correction/stream，导航栏显示 shawn 与「退出」
 6. 刷新页面应保持登录态；点「退出」应回到 /login
 7. 未登录直接访问 /correction 应重定向到 /login
 8. 手机宽度（375px）访问登录页应正常渲染

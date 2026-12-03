@@ -29,7 +29,7 @@
 | 数据库 | PostgreSQL | 16 | 关系型建模会话/消息/纠错报告清晰，支持 JSONB 存报告结构 |
 | LLM | OpenAI 兼容 API | — | `base_url`/`api_key`/`model` 可配置，未来可无缝切国内模型（通义/DeepSeek）或 BYOK |
 | 部署 | Docker Compose | — | 本地/单机一键部署，db/api/web 三服务编排 |
-| 反向代理 | nginx | — | 托管 SPA 构建产物 + 反代 `/api`，未来可加 TLS/限流 |
+| 反向代理 | nginx | — | 宿主 nginx 终结 TLS，容器内 nginx 托管 SPA 构建产物 + 反代 `/api` |
 
 ## 二、总体架构
 
@@ -245,7 +245,7 @@ correction_reports（纠错报告表，DB 持久化）
 |------|------|------|------|
 | `db` | postgres:15-alpine | 5432（内部） | — |
 | `api` | backend Dockerfile | 8000（内部） | db |
-| `web` | nginx（托管 SPA + 反代） | 80 | api |
+| `web` | nginx（托管 SPA + 反代） | `127.0.0.1:${WEB_PORT:-8080}` → 80 | api |
 
 **nginx 配置要点**：
 

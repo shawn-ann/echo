@@ -5,8 +5,9 @@ High-signal guidance for OpenCode sessions. Echo = LLM-powered English-correctio
 ## Branch & deploy
 
 - Active branch is **`master`**. All work lands on `master`.
-- **Pushing to `master` deploys to production** via `.github/workflows/deploy.yml` (build → Aliyun ACR → SSH to ECS, live at `https://echo.hootooa.com`). Do not push to `master` just to test.
-- Deploy triggers on the **branch** `master`, not a tag.
+- **Push does not deploy.** Production is updated manually on the server: `cd /root/echo && deploy/update.sh` (git reset → local build → `up -d --remove-orphans`).
+- `.github/workflows/deploy.yml` is **`workflow_dispatch` only** (ACR build → SSH) and is a manual fallback; it no longer runs on push.
+- 80/443 belong to **host nginx**, which proxies each domain's file in `/etc/nginx/conf.d/` to `127.0.0.1:8080` (one loopback port per app). Caddy was removed.
 
 ## Commands
 
@@ -49,7 +50,7 @@ High-signal guidance for OpenCode sessions. Echo = LLM-powered English-correctio
 - Frontend path alias `@` → `web/src` (vite.config.ts).
 - Frontend API base: `VITE_API_BASE_URL` env, defaults `http://localhost:8000/api/v1` (dev); prod injects `/api/v1` (nginx same-origin reverse proxy, no CORS).
 - Backend Dockerfile runs `alembic upgrade head && uvicorn ...` on container start.
-- Two compose files: root `docker-compose.yml` (local dev) vs `deploy/docker-compose.prod.yml` (self-contained db/api/web/proxy-Caddy; db/api not exposed publicly).
+- Two compose files: root `docker-compose.yml` (local dev) vs `deploy/docker-compose.prod.yml` (db/api/web; only web publishes `127.0.0.1:${WEB_PORT:-8080}`, host nginx owns 80/443).
 - Data model: `users` / `sessions` (login sessions, DB-backed) / `session_conversations` / `messages` / `correction_reports` (JSONB). **Login session ≠ conversation** — don't confuse them.
 - MVP is **single-turn correction only** (follow-up/追问 was removed; migration `a1b2c3d4e5f6_drop_follow_up_message_types`).
 
