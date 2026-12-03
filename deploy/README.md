@@ -159,7 +159,17 @@ curl https://echo.hootooa.com/api/v1/health # {"status":"ok","db":"connected"}
 
 ### 备选：用 `certbot --nginx` 自动加 TLS
 
-不想手动填证书路径时，可以用这一套（效果同样是 80 → 443 + 反代到 8080）：
+不想手动填证书路径时，可以用这一套（效果同样是 80 → 443 + 反代到 8080）。仓库已封装成脚本：
+
+```bash
+cd /root/echo
+git fetch origin master && git reset --hard FETCH_HEAD   # 只同步配置，无需重建镜像
+deploy/setup-nginx.sh echo.hootooa.com you@example.com
+```
+
+脚本做四件事：安装 certbot 与 nginx 插件 → 写入 HTTP-only 站点 → `certbot --nginx --redirect` 自动补 443 与证书 → `nginx -t` + reload + 健康检查。可重复执行，已有证书配置时不会覆盖。
+
+等价的展开命令：
 
 ```bash
 # nginx 插件
