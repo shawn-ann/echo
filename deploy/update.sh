@@ -44,6 +44,11 @@ echo "==> 重启服务"
 "${COMPOSE[@]}" up -d --remove-orphans
 "${COMPOSE[@]}" ps
 
+echo "==> 检查 nginx 站点"
+echo "    容器已就绪；宿主 nginx 需转发到 127.0.0.1:${WEB_PORT:-8080}"
+echo "    首次切换：cp deploy/nginx/echo.conf /etc/nginx/conf.d/echo.conf"
+echo "              nginx -t && systemctl reload nginx"
+
 echo "==> 清理悬空镜像"
 docker image prune -f
 
