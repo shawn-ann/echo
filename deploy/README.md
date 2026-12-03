@@ -157,6 +157,26 @@ curl https://echo.hootooa.com/api/v1/health # {"status":"ok","db":"connected"}
 
 浏览器登录（`shawn`，密码见 `backend/app/core/config.py` 的 `SEED_PASSWORD`），发一条英文，确认结果**逐段流式**出现。
 
+### 备选：用 `certbot --nginx` 自动加 TLS
+
+不想手动填证书路径时，可以用这一套（效果同样是 80 → 443 + 反代到 8080）：
+
+```bash
+# nginx 插件
+dnf install -y python3-certbot-nginx \
+  || python3 -m pip install -U certbot-nginx --break-system-packages
+
+# 先放 HTTP-only 站点，nginx -t 必须通过，certbot 才有可挂载的 vhost
+cp /root/echo/deploy/nginx/echo.http.conf /etc/nginx/conf.d/echo.conf
+nginx -t && systemctl reload nginx
+
+# certbot 自动补 443 段、证书路径和 80 跳转
+certbot --nginx -d echo.hootooa.com --redirect
+nginx -t && systemctl reload nginx
+```
+
+注意：这种方式下 `/etc/nginx/conf.d/echo.conf` 由 certbot 改写，**不要再用 `echo.conf` 模板覆盖**，否则证书路径会回到占位值、`nginx -t` 失败。`update.sh` 不会碰 `/etc/nginx`，正常更新不受影响。
+
 ## 三、证书续期
 
 ```bash
