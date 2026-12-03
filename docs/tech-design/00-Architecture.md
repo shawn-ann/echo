@@ -254,9 +254,10 @@ correction_reports（纠错报告表，DB 持久化）
 
 > **开发环境（本地 Vite dev server）**：本地开发前端直连 `http://localhost:8000`（跨源），需 FastAPI 启用 CORS 中间件，仅放行开发源（如 `http://localhost:5173`）；生产经 nginx 同源反代，无需 CORS。
 
-> **生产环境（阿里云 ECS）**：采用 `deploy/docker-compose.prod.yml`（自包含：db/api/web/proxy），
-> 镜像由 GitHub Actions 构建推送阿里云 ACR，`proxy`（Caddy）在 web 前提供自动 HTTPS（域名 `echo.hootooa.com`），
-> db/api 不对公网暴露端口。完整部署说明见 [`deploy/README.md`](../../deploy/README.md)。
+> **生产环境（阿里云 ECS）**：采用 `deploy/docker-compose.prod.yml`（自包含：db/api/web），
+> 80/443 由宿主 nginx 提供，按域名一份 `/etc/nginx/conf.d/<domain>.conf` 转发到
+> `127.0.0.1:8080`（`web` 只绑定回环地址）；`web` 容器内 nginx 再把 `/api/` 反代到 `api:8000`。
+> db/api 不对公网暴露端口，一台服务器可并行部署多个应用。完整部署说明见 [`deploy/README.md`](../../deploy/README.md)。
 
 ### 7.2 环境变量清单
 
@@ -297,7 +298,7 @@ correction_reports（纠错报告表，DB 持久化）
 
 ## 九、系统级验证（冒烟）
 
-> 功能级验证（API 契约 + UI 走查）见各功能文档「验证方式」章节。此处为**本地开发的系统级冒烟**，验证三服务编排与全链路连通。生产环境验证（4 容器含 proxy + HTTPS）见 [`deploy/README.md`](../../deploy/README.md) §三。
+> 功能级验证（API 契约 + UI 走查）见各功能文档「验证方式」章节。此处为**本地开发的系统级冒烟**，验证三服务编排与全链路连通。生产环境验证（宿主 nginx + db/api/web 三容器）见 [`deploy/README.md`](../../deploy/README.md) §二。
 
 | # | 检查项 | 操作 | 预期 |
 |---|--------|------|------|

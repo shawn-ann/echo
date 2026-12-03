@@ -154,7 +154,7 @@ jobs:
             echo "==> [4/6] 写入 .env（不进 git）"
             cd "$DIR"
             umask 077
-            printf 'DB_PASSWORD=%s\nLLM_BASE_URL=%s\nLLM_API_KEY=%s\nLLM_MODEL=%s\nCOACH_MVP_ENABLED=true\n' \
+            printf 'DB_PASSWORD=%s\nLLM_BASE_URL=%s\nLLM_API_KEY=%s\nLLM_MODEL=%s\nCOACH_MVP_ENABLED=true\nWEB_PORT=8080\n' \
               "$DB_PASSWORD" "$LLM_BASE_URL" "$LLM_API_KEY" "$LLM_MODEL" > .env
             echo "==> .env 已写入"
 
@@ -175,7 +175,7 @@ jobs:
               docker compose --env-file "$DIR/.env" -f "$DIR/deploy/docker-compose.prod.yml" "$@"
             }
             compose_up pull
-            compose_up up -d
+            compose_up up -d --remove-orphans
             compose_up ps
         env:
           REPO_DEPLOY_KEY: ${{ secrets.REPO_DEPLOY_KEY }}
