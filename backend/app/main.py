@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db import async_session_factory
-from app.routers import auth, coach, correction, health, reviews
+from app.routers import auth, coach, correction, health, knowledge, reviews
 
 
 def _error_response(status_code: int, code: str, message: str, details: dict | None = None):
@@ -44,6 +44,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(correction.router)
     app.include_router(reviews.router)
+    app.include_router(knowledge.router)
     if settings.COACH_MVP_ENABLED:
         app.include_router(coach.router)
 
