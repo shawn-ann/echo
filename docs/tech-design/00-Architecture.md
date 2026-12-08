@@ -167,12 +167,20 @@ echo/
 | 表 | 关键字段 | 说明 |
 |----|----------|------|
 | `daily_reviews` | `user_id` / `review_date` / `timezone` / `summary` JSONB / `correction_count` / `error_count` / `source_last_at` | 唯一约束 `(user_id, review_date, timezone)`；`summary` 为 `{overview, issues[], suggestions[]}`；统计快照用于判断「新增纠错后是否过期」 |
-| `knowledge_points` | `user_id` / `pattern_key` / `title` / `rule` / `error_type` / `examples` JSONB / `occurrence_count` / `first_seen_at` / `last_seen_at` | 唯一约束 `(user_id, pattern_key)`，跨天去重；`examples` 保留来源原句，最多 5 条 |
-| `mistakes` | `user_id` / `correction_id` / `knowledge_point_id` / `error_type` / `source_text` / `fragment` / `fix` / `reason` | 错题集条目；关联记录删除时置空（SET NULL） |
+| `knowledge_points` | `user_id` / `pattern_key` / `title` / `rule` / `error_type` / `occurrence_count` / `instance_count` / `first_seen_at` / `last_seen_at` | 规则卡（主表）；唯一约束 `(user_id, pattern_key)`，跨天去重；计数写入时维护，列表直接读 |
+| `mistakes` | `user_id` / `knowledge_point_id`(NOT NULL) / `correction_id` / `error_type` / `source_text` / `fragment` / `fix` / `reason` | 错题实例（从表）；唯一约束 `(knowledge_point_id, correction_id, fragment)` 防重复记录；纠错记录删除时 `correction_id` 置空 |
 
 - 复盘必须由用户手动触发，不自动调用 LLM；缓存命中时直接返回
 - 当天纠错条数、错误数或最后时间晚于快照时标记 `stale`，前端提示「重新生成」，仍不自动生成
-- 知识点候选的 `count` 由复盘模型给出，后端只校验 `examples` 的 `source` 是否存在于当天记录；界面当前不展示次数
+- 复盘候选只有「记录 / 忽略」两个动作；记录时 upsert 规则卡 + 追加实例，重复记录不产生新行
+- 计数口径：`occurrence_count = COUNT(DISTINCT correction_id)`（有 N 条句子犯过），`instance_count = COUNT(*)`（N 条例句），只统计用户记录过的实例
+- 知识卡列表按 `last_seen_at DESC, id DESC` 排序；列表不返回实例，实例按需分页查询
+
+| 接口 | 说明 |
+|------|------|
+| `GET /api/v1/knowledge-points?limit&offset&q` | 规则卡列表（`q` 匹配 `title` / `rule`），返回 `{items, total}` |
+| `GET /api/v1/knowledge-points/{id}` | 单张规则卡；他人卡片返回 404 |
+| `GET /api/v1/knowledge-points/{id}/mistakes?limit&offset` | 该卡的错题实例，按 `created_at DESC, id DESC` 分页 |
 
 ### 4.4 上下文策略
 
