@@ -30,6 +30,7 @@ export default function KnowledgePage() {
   const [items, setItems] = useState<KnowledgePoint[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const [selected, setSelected] = useState<KnowledgePoint | null>(null)
@@ -65,6 +66,19 @@ export default function KnowledgePage() {
       cancelled = true
     }
   }, [debounced])
+
+  async function loadMore() {
+    setLoadingMore(true)
+    try {
+      const data = await fetchKnowledgePoints(PAGE_SIZE, items.length, debounced)
+      setItems((prev) => [...prev, ...data.items])
+      setTotal(data.total)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载失败，请重试')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   async function select(point: KnowledgePoint) {
     setSelected(point)
@@ -133,7 +147,8 @@ export default function KnowledgePage() {
                     : '还没有记录的错误，去复盘页记录一条'}
                 </p>
               ) : (
-                items.map((item) => (
+                <>
+                {items.map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -156,7 +171,18 @@ export default function KnowledgePage() {
                       {item.occurrence_count} 条句子 · 最近 {formatRelative(item.last_seen_at)}
                     </p>
                   </button>
-                ))
+                ))}
+                {items.length < total && (
+                  <button
+                    type="button"
+                    onClick={loadMore}
+                    disabled={loadingMore}
+                    className="w-full rounded-lg border border-[#ced4da] bg-white px-3 py-2 text-xs text-[#495057] hover:bg-[#f1f3f5] disabled:opacity-50"
+                  >
+                    {loadingMore ? '加载中…' : `加载更多（还有 ${total - items.length} 条）`}
+                  </button>
+                )}
+                </>
               )}
             </div>
 

@@ -1,6 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import distinct, func, select
+
 from app.db import async_session_factory
+from app.models.review import Mistake
 from app.services.review_service import apply_candidate, generate_daily_review
 from tests.review_helpers import (
     FakeReviewLLM,
@@ -64,6 +67,7 @@ async def test_record_appends_across_days_and_updates_last_seen():
         await apply_candidate(session, user_id, yesterday, TZ, 0, "record")
         first = await get_card(session, user_id)
         assert first is not None
+        first_last_seen = first.last_seen_at
 
         await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
         updated = await apply_candidate(session, user_id, today, TZ, 0, "record")
@@ -72,7 +76,16 @@ async def test_record_appends_across_days_and_updates_last_seen():
         assert point is not None
         assert point.instance_count == 2
         assert point.occurrence_count == 2
-        assert point.last_seen_at > first.first_seen_at
+        assert point.last_seen_at > first_last_seen
+        stored = (
+            await session.execute(
+                select(
+                    func.count(Mistake.id),
+                    func.count(distinct(Mistake.correction_id)),
+                ).where(Mistake.knowledge_point_id == point.id)
+            )
+        ).one()
+        assert (point.instance_count, point.occurrence_count) == (stored[0], stored[1])
         assert updated.summary["issues"][0]["status"] == "recorded"
 
 

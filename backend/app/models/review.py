@@ -93,8 +93,8 @@ class Mistake(Base):
     correction_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("corrections.id", ondelete="SET NULL"), nullable=True
     )
-    knowledge_point_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("knowledge_points.id", ondelete="SET NULL"), nullable=True
+    knowledge_point_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=False
     )
     error_type: Mapped[str] = mapped_column(String(64), nullable=False)
     source_text: Mapped[str] = mapped_column(Text, nullable=False)

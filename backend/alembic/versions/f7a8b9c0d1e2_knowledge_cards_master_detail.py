@@ -73,6 +73,17 @@ def upgrade() -> None:
     # 旧「加入错题集」产生的无归属行无法挂到规则上
     op.execute("DELETE FROM mistakes WHERE knowledge_point_id IS NULL")
     op.alter_column("mistakes", "knowledge_point_id", nullable=False)
+    op.drop_constraint(
+        "mistakes_knowledge_point_id_fkey", "mistakes", type_="foreignkey"
+    )
+    op.create_foreign_key(
+        "mistakes_knowledge_point_id_fkey",
+        "mistakes",
+        "knowledge_points",
+        ["knowledge_point_id"],
+        ["id"],
+        ondelete="CASCADE",
+    )
 
     # 按实例重算计数与首末时间
     op.execute(
@@ -92,6 +103,14 @@ def upgrade() -> None:
             GROUP BY knowledge_point_id
         ) s
         WHERE kp.id = s.knowledge_point_id
+        """
+    )
+    # 没有任何实例的旧卡片（曾记录但例句全部匹配失败）计数归零
+    op.execute(
+        """
+        UPDATE knowledge_points
+        SET occurrence_count = 0, instance_count = 0
+        WHERE id NOT IN (SELECT DISTINCT knowledge_point_id FROM mistakes)
         """
     )
 

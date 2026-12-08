@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 
 from app.core.security import hash_password
 from app.db import async_session_factory
@@ -143,6 +143,17 @@ async def test_detail_404_for_other_user(client):
     )
     assert response.status_code == 404
 
+    response = await client.get(
+        f"/api/v1/knowledge-points/{point_id}/mistakes",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 404
+
+    listed = await client.get(
+        "/api/v1/knowledge-points", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert listed.json()["total"] == 0
+
 
 async def test_instances_sorted_desc_and_scoped_to_card(client):
     token = await _login(client)
@@ -189,3 +200,34 @@ async def test_instances_sorted_desc_and_scoped_to_card(client):
     body = response.json()
     assert body["total"] == 2
     assert [item["fragment"] for item in body["items"]] == ["study", "go"]
+
+
+async def test_deleting_card_cascades_instances():
+    user_id = await _demo_user_id()
+    now = datetime.now(timezone.utc)
+    point = await _seed_card(user_id, "级联删除规则", now)
+
+    async with async_session_factory() as session:
+        session.add(
+            Mistake(
+                user_id=user_id,
+                knowledge_point_id=point.id,
+                correction_id=None,
+                error_type="时态错误",
+                source_text="Yesterday I go.",
+                fragment="go",
+                fix="went",
+                reason="过去式",
+            )
+        )
+        await session.commit()
+
+    async with async_session_factory() as session:
+        await session.execute(delete(KnowledgePoint).where(KnowledgePoint.id == point.id))
+        await session.commit()
+
+    async with async_session_factory() as session:
+        remaining = await session.scalar(
+            select(func.count()).select_from(Mistake).where(Mistake.user_id == user_id)
+        )
+    assert remaining == 0
