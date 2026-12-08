@@ -1,3 +1,4 @@
+import json
 import logging
 import uuid
 from datetime import date, datetime, time, timezone
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.correction import Correction
 from app.models.review import DailyReview, KnowledgePoint, Mistake
+from app.prompts.knowledge_prompt import build_example_messages
 from app.prompts.review_prompt import build_review_messages
 from app.schemas.review import ReviewIssue, ReviewSummary
 from app.services.llm_client import LLMClient
@@ -138,8 +140,6 @@ async def generate_daily_review(
         text = text.strip("`").strip()
         if text.startswith("json"):
             text = text[4:].lstrip()
-    import json
-
     summary = ReviewSummary.model_validate(json.loads(text))
     summary = _attach_correction_ids(summary, corrections)
 
@@ -190,6 +190,33 @@ async def generate_daily_review(
     return review, count, error_count
 
 
+async def generate_example(
+    llm: LLMClient | None, title: str, rule: str
+) -> dict[str, str] | None:
+    """生成一次 AI 示范句；失败返回 None，不阻塞记录。"""
+    if llm is None:
+        return None
+    try:
+        raw = await llm.complete(
+            build_example_messages(title, rule),
+            thinking=False,
+            json_mode=True,
+        )
+        text = raw.strip()
+        if text.startswith("```"):
+            text = text.strip("`").strip()
+            if text.startswith("json"):
+                text = text[4:].lstrip()
+        data = json.loads(text)
+        sentence = str(data.get("text") or "").strip()
+        if not sentence:
+            return None
+        return {"text": sentence, "note": str(data.get("note") or "").strip()}
+    except Exception:
+        logger.exception("knowledge_example_failed")
+        return None
+
+
 async def _reason_map(
     session: AsyncSession, correction_ids: list[uuid.UUID]
 ) -> dict[tuple[uuid.UUID, str], str]:
@@ -215,6 +242,7 @@ async def apply_candidate(
     tz_name: str,
     index: int,
     action: str,
+    llm: LLMClient | None = None,
 ) -> DailyReview:
     review = await session.scalar(
         select(DailyReview).where(
@@ -247,6 +275,7 @@ async def apply_candidate(
                 title=issue.title,
                 rule=issue.rule,
                 error_type=issue.type,
+                example=await generate_example(llm, issue.title, issue.rule),
                 occurrence_count=0,
                 instance_count=0,
                 first_seen_at=now,

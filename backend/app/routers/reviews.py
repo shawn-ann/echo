@@ -76,10 +76,17 @@ async def update_candidate(
     payload: CandidateActionRequest,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
+    llm: LLMClient = Depends(get_llm_client),
 ):
     try:
         review = await apply_candidate(
-            session, user.id, payload.date, payload.timezone, payload.index, payload.action
+            session,
+            user.id,
+            payload.date,
+            payload.timezone,
+            payload.index,
+            payload.action,
+            llm=llm,
         )
     except ValueError as exc:
         raise AppError(400, "REVIEW_CANDIDATE_INVALID", str(exc)) from exc

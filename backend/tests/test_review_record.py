@@ -100,3 +100,57 @@ async def test_ignore_marks_status_only():
 
         assert updated.summary["issues"][0]["status"] == "ignored"
         assert await count_cards(session, user_id) == 0
+
+
+class FakeExampleLLM:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls = 0
+        self.messages: list[list[dict[str, str]]] = []
+
+    async def complete(self, messages, **kwargs):
+        self.calls += 1
+        self.messages.append(messages)
+        if self.fail:
+            raise RuntimeError("boom")
+        return '{"text": "We visited the museum last weekend.", "note": "last weekend 用过去式"}'
+
+
+async def test_new_card_generates_example_once():
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go to school.", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+        llm = FakeExampleLLM()
+        await apply_candidate(session, user_id, today, TZ, 0, "record", llm=llm)
+        point = await get_card(session, user_id)
+        assert point is not None
+        assert point.example == {
+            "text": "We visited the museum last weekend.",
+            "note": "last weekend 用过去式",
+        }
+        assert llm.calls == 1
+
+        # 同一规则再次记录：不重新生成，也不覆盖已有示范
+        await apply_candidate(session, user_id, today, TZ, 0, "record", llm=llm)
+        await session.refresh(point)
+        assert llm.calls == 1
+        assert point.example["text"] == "We visited the museum last weekend."
+
+
+async def test_example_failure_does_not_block_record():
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go to school.", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+        updated = await apply_candidate(
+            session, user_id, today, TZ, 0, "record", llm=FakeExampleLLM(fail=True)
+        )
+        point = await get_card(session, user_id)
+        assert point is not None
+        assert point.example is None
+        assert updated.summary["issues"][0]["status"] == "recorded"
