@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.security import hash_password
 from app.db import async_session_factory
@@ -231,3 +233,30 @@ async def test_deleting_card_cascades_instances():
             select(func.count()).select_from(Mistake).where(Mistake.user_id == user_id)
         )
     assert remaining == 0
+
+
+async def test_null_correction_instances_are_unique():
+    user_id = await _demo_user_id()
+    now = datetime.now(timezone.utc)
+    point = await _seed_card(user_id, "空来源规则", now)
+
+    def build():
+        return Mistake(
+            user_id=user_id,
+            knowledge_point_id=point.id,
+            correction_id=None,
+            error_type="时态错误",
+            source_text="Yesterday I go.",
+            fragment="go",
+            fix="went",
+            reason="过去式",
+        )
+
+    async with async_session_factory() as session:
+        session.add(build())
+        await session.commit()
+
+    async with async_session_factory() as session:
+        session.add(build())
+        with pytest.raises(IntegrityError):
+            await session.commit()

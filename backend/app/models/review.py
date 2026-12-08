@@ -6,11 +6,13 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -77,12 +79,23 @@ class KnowledgePoint(Base):
 
 class Mistake(Base):
     __tablename__ = "mistakes"
+    # Postgres 唯一索引把 NULL 视作互不相等，因此拆成两个部分索引，
+    # 保证「同一知识点 + 同一句 + 同一片段」在有/无 correction_id 时都不重复。
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_mistakes_kp_correction_fragment",
             "knowledge_point_id",
             "correction_id",
             "fragment",
-            name="uq_mistakes_kp_correction_fragment",
+            unique=True,
+            postgresql_where=text("correction_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_mistakes_kp_null_fragment",
+            "knowledge_point_id",
+            "fragment",
+            unique=True,
+            postgresql_where=text("correction_id IS NULL"),
         ),
     )
 

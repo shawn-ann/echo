@@ -3,7 +3,7 @@ import uuid
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -275,6 +275,21 @@ async def apply_candidate(
         inserted = 0
         new_ids: set[uuid.UUID] = set()
         for example in issue.examples:
+            # NULL 与普通值走不同的部分唯一索引，冲突目标必须分别指定
+            if example.correction_id is None:
+                conflict_target = {
+                    "index_elements": ["knowledge_point_id", "fragment"],
+                    "index_where": text("correction_id IS NULL"),
+                }
+            else:
+                conflict_target = {
+                    "index_elements": [
+                        "knowledge_point_id",
+                        "correction_id",
+                        "fragment",
+                    ],
+                    "index_where": text("correction_id IS NOT NULL"),
+                }
             stmt = (
                 pg_insert(Mistake)
                 .values(
@@ -292,9 +307,7 @@ async def apply_candidate(
                     else "",
                     created_at=now,
                 )
-                .on_conflict_do_nothing(
-                    index_elements=["knowledge_point_id", "correction_id", "fragment"]
-                )
+                .on_conflict_do_nothing(**conflict_target)
                 .returning(Mistake.id)
             )
             if (await session.execute(stmt)).scalar() is not None:
