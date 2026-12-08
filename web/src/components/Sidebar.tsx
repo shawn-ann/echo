@@ -4,6 +4,7 @@ const navItems = [
   { to: '/correction/stream', label: '纠错', icon: '✏️' },
   { to: '/coach', label: 'Coach', icon: '🎓' },
   { to: '/review', label: '复盘', icon: '📊' },
+  { to: '/knowledge', label: '知识库', icon: '📚' },
 ]
 
 export default function Sidebar() {

@@ -13,7 +13,9 @@ export default function AppLayout() {
     ? '纠错'
     : pathname.startsWith('/review')
       ? '复盘'
-      : ''
+      : pathname.startsWith('/knowledge')
+        ? '知识库'
+        : ''
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   async function handleLogout() {

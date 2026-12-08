@@ -4,6 +4,7 @@ import { AuthGuard, GuestGuard } from '@/components/AuthGuard'
 import AppLayout from '@/components/AppLayout'
 import CoachPage from '@/pages/CoachPage'
 import CorrectionStreamPage from '@/pages/CorrectionStreamPage'
+import KnowledgePage from '@/pages/KnowledgePage'
 import Login from '@/pages/Login'
 import ReviewPage from '@/pages/ReviewPage'
 import { useAuth } from '@/store/auth-context'
@@ -33,6 +34,7 @@ export default function App() {
               />
               <Route path="/coach" element={<CoachPage />} />
               <Route path="/review" element={<ReviewPage />} />
+              <Route path="/knowledge" element={<KnowledgePage />} />
             </Route>
           </Route>
           <Route path="*" element={<RootRedirect />} />
