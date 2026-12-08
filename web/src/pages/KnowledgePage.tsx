@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 
 import {
   fetchKnowledgePoint,
@@ -7,14 +8,13 @@ import {
   type KnowledgeMistake,
   type KnowledgePoint,
 } from '@/api/knowledge'
-import { Button } from '@/components/ui/button'
 
 const PAGE_SIZE = 20
+const INSTANCE_PAGE = 10
 
 function formatRelative(iso: string) {
   const time = new Date(iso).getTime()
-  const diff = Date.now() - time
-  const minutes = Math.floor(diff / 60000)
+  const minutes = Math.floor((Date.now() - time) / 60000)
   if (minutes < 1) return '刚刚'
   if (minutes < 60) return `${minutes} 分钟前`
   const hours = Math.floor(minutes / 60)
@@ -24,7 +24,25 @@ function formatRelative(iso: string) {
   return new Date(iso).toLocaleDateString('zh-CN')
 }
 
+function CountMeta({
+  point,
+  className = '',
+}: {
+  point: KnowledgePoint
+  className?: string
+}) {
+  return (
+    <p className={`text-xs text-[#868e96] ${className}`}>
+      错误记录 <span className="text-[#495057]">{point.occurrence_count} 条</span> · 最近{' '}
+      {formatRelative(point.last_seen_at)}
+    </p>
+  )
+}
+
 export default function KnowledgePage() {
+  const [params, setParams] = useSearchParams()
+  const selectedId = params.get('id')
+
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [items, setItems] = useState<KnowledgePoint[]>([])
@@ -33,11 +51,11 @@ export default function KnowledgePage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const [selected, setSelected] = useState<KnowledgePoint | null>(null)
+  const [point, setPoint] = useState<KnowledgePoint | null>(null)
+  const [pointLoading, setPointLoading] = useState(false)
   const [mistakes, setMistakes] = useState<KnowledgeMistake[]>([])
   const [mistakeTotal, setMistakeTotal] = useState(0)
   const [loadingMistakes, setLoadingMistakes] = useState(false)
-  const [showMistakes, setShowMistakes] = useState(false)
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebounced(query), 300)
@@ -67,6 +85,49 @@ export default function KnowledgePage() {
     }
   }, [debounced])
 
+  useEffect(() => {
+    if (!selectedId) {
+      setPoint(null)
+      setMistakes([])
+      setMistakeTotal(0)
+      return
+    }
+    let cancelled = false
+    setPointLoading(true)
+    setError(null)
+    fetchKnowledgePoint(selectedId)
+      .then((data) => {
+        if (!cancelled) setPoint(data)
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : '加载失败，请重试')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPointLoading(false)
+      })
+
+    setLoadingMistakes(true)
+    fetchKnowledgePointMistakes(selectedId, INSTANCE_PAGE, 0)
+      .then((data) => {
+        if (cancelled) return
+        setMistakes(data.items)
+        setMistakeTotal(data.total)
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : '加载失败，请重试')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMistakes(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId])
+
   async function loadMore() {
     setLoadingMore(true)
     try {
@@ -80,27 +141,17 @@ export default function KnowledgePage() {
     }
   }
 
-  async function select(point: KnowledgePoint) {
-    setSelected(point)
-    setShowMistakes(false)
-    setMistakes([])
-    setMistakeTotal(0)
-    try {
-      const fresh = await fetchKnowledgePoint(point.id)
-      setSelected(fresh)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败，请重试')
-    }
-  }
-
-  async function loadMistakes(offset = 0) {
-    if (!selected) return
+  async function loadMoreMistakes() {
+    if (!selectedId) return
     setLoadingMistakes(true)
     try {
-      const data = await fetchKnowledgePointMistakes(selected.id, PAGE_SIZE, offset)
-      setMistakes((prev) => (offset === 0 ? data.items : [...prev, ...data.items]))
+      const data = await fetchKnowledgePointMistakes(
+        selectedId,
+        INSTANCE_PAGE,
+        mistakes.length,
+      )
+      setMistakes((prev) => [...prev, ...data.items])
       setMistakeTotal(data.total)
-      setShowMistakes(true)
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载失败，请重试')
     } finally {
@@ -108,10 +159,119 @@ export default function KnowledgePage() {
     }
   }
 
+  if (selectedId) {
+    return (
+      <div className="flex h-full flex-col bg-[#f8f9fa]">
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-3xl space-y-4 p-4 md:p-6">
+            <button
+              type="button"
+              onClick={() => setParams({})}
+              className="flex items-center gap-2 text-sm text-[#495057]"
+            >
+              <span className="grid size-7 place-items-center rounded-full bg-[#f1f3f5] text-[#495057]">
+                ‹
+              </span>
+              返回列表
+            </button>
+
+            {error && (
+              <div className="rounded-lg border border-[#ffc9c9] bg-[#fff5f5] p-3 text-sm text-[#c92a2a]">
+                {error}
+              </div>
+            )}
+
+            {pointLoading || !point ? (
+              <p className="rounded-xl border border-[#dee2e6] bg-white p-8 text-center text-sm text-[#868e96]">
+                加载中…
+              </p>
+            ) : (
+              <>
+                <div className="rounded-xl border border-[#dee2e6] bg-white p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-lg font-semibold text-[#212529]">{point.title}</h1>
+                    <span className="rounded-full bg-[#f1f3f5] px-2 py-0.5 text-xs text-[#495057]">
+                      {point.error_type}
+                    </span>
+                  </div>
+                  <CountMeta point={point} className="mt-1" />
+
+                  <p className="mt-3 rounded-lg border border-[#dee2e6] bg-[#f8f9fa] p-3 text-sm leading-6 text-[#495057]">
+                    {point.rule}
+                  </p>
+
+                  {point.example && (
+                    <div className="mt-3 rounded-lg border border-[#b2f2e5] bg-[#e6fcf5] p-3">
+                      <p className="text-xs font-semibold text-[#0a7053]">AI 示范</p>
+                      <p className="mt-1 text-sm text-[#212529]">{point.example.text}</p>
+                      {point.example.note && (
+                        <p className="mt-1 text-xs text-[#0b6b52]">{point.example.note}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h2 className="mb-2 text-sm font-semibold text-[#212529]">错题例句</h2>
+                  {loadingMistakes && mistakes.length === 0 ? (
+                    <p className="rounded-xl border border-[#dee2e6] bg-white p-6 text-center text-sm text-[#868e96]">
+                      加载中…
+                    </p>
+                  ) : mistakes.length === 0 ? (
+                    <p className="rounded-xl border border-[#dee2e6] bg-white p-6 text-center text-sm text-[#868e96]">
+                      还没有例句
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {mistakes.map((mistake) => (
+                        <div
+                          key={mistake.id}
+                          data-testid="knowledge-instance"
+                          className="rounded-lg border border-[#dee2e6] bg-white p-3 text-sm text-[#495057]"
+                        >
+                          <p>{mistake.source_text}</p>
+                          {mistake.fragment && (
+                            <p className="mt-1">
+                              <span className="text-[#c92a2a] line-through">
+                                {mistake.fragment}
+                              </span>
+                              {mistake.fix && (
+                                <span className="ml-1 text-[#2b8a3e]">→ {mistake.fix}</span>
+                              )}
+                            </p>
+                          )}
+                          {mistake.reason && (
+                            <p className="mt-1 text-xs text-[#868e96]">{mistake.reason}</p>
+                          )}
+                        </div>
+                      ))}
+                      {mistakes.length < mistakeTotal && (
+                        <button
+                          type="button"
+                          onClick={loadMoreMistakes}
+                          disabled={loadingMistakes}
+                          className="w-full rounded-lg border border-[#ced4da] bg-white px-3 py-2 text-xs text-[#495057] hover:bg-[#f1f3f5] disabled:opacity-50"
+                        >
+                          {loadingMistakes
+                            ? '加载中…'
+                            : `加载更多（还有 ${mistakeTotal - mistakes.length} 条）`}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-full flex-col bg-[#f8f9fa]">
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-5xl space-y-4 p-4 md:p-6">
+        <div className="mx-auto w-full max-w-3xl space-y-4 p-4 md:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-lg font-semibold text-[#212529]">知识库</h1>
@@ -134,130 +294,45 @@ export default function KnowledgePage() {
             </div>
           )}
 
-          <div className="grid gap-4 md:grid-cols-[320px,1fr]">
+          {loading ? (
+            <p className="rounded-xl border border-[#dee2e6] bg-white p-8 text-center text-sm text-[#868e96]">
+              加载中…
+            </p>
+          ) : items.length === 0 ? (
+            <p className="rounded-xl border border-[#dee2e6] bg-white p-8 text-center text-sm text-[#868e96]">
+              {debounced ? '没有匹配的知识卡' : '还没有记录的错误，去复盘页记录一条'}
+            </p>
+          ) : (
             <div className="space-y-2">
-              {loading ? (
-                <p className="rounded-xl border border-[#dee2e6] bg-white p-6 text-center text-sm text-[#868e96]">
-                  加载中…
-                </p>
-              ) : items.length === 0 ? (
-                <p className="rounded-xl border border-[#dee2e6] bg-white p-6 text-center text-sm text-[#868e96]">
-                  {debounced
-                    ? '没有匹配的知识卡'
-                    : '还没有记录的错误，去复盘页记录一条'}
-                </p>
-              ) : (
-                <>
-                {items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => select(item)}
-                    className={`w-full rounded-xl border p-3 text-left transition-colors ${
-                      selected?.id === item.id
-                        ? 'border-[#0ca678] bg-[#e6fcf5]'
-                        : 'border-[#dee2e6] bg-white hover:bg-[#f1f3f5]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-[#212529]">
-                        {item.title}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-[#f1f3f5] px-2 py-0.5 text-xs text-[#495057]">
-                        {item.error_type}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[#868e96]">
-                      {item.occurrence_count} 条句子 · 最近 {formatRelative(item.last_seen_at)}
-                    </p>
-                  </button>
-                ))}
-                {items.length < total && (
-                  <button
-                    type="button"
-                    onClick={loadMore}
-                    disabled={loadingMore}
-                    className="w-full rounded-lg border border-[#ced4da] bg-white px-3 py-2 text-xs text-[#495057] hover:bg-[#f1f3f5] disabled:opacity-50"
-                  >
-                    {loadingMore ? '加载中…' : `加载更多（还有 ${total - items.length} 条）`}
-                  </button>
-                )}
-                </>
+              {items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setParams({ id: item.id })}
+                  className="flex w-full items-center gap-3 rounded-xl border border-[#dee2e6] bg-white p-3.5 text-left transition-colors hover:bg-[#f8f9fa]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold text-[#212529]">{item.title}</div>
+                    <CountMeta point={item} className="mt-0.5" />
+                  </div>
+                  <span className="shrink-0 rounded-full bg-[#f1f3f5] px-2 py-0.5 text-xs text-[#495057]">
+                    {item.error_type}
+                  </span>
+                  <span className="shrink-0 text-[#adb5bd]">›</span>
+                </button>
+              ))}
+              {items.length < total && (
+                <button
+                  type="button"
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                  className="w-full rounded-lg border border-[#ced4da] bg-white px-3 py-2 text-xs text-[#495057] hover:bg-[#f1f3f5] disabled:opacity-50"
+                >
+                  {loadingMore ? '加载中…' : `加载更多（还有 ${total - items.length} 条）`}
+                </button>
               )}
             </div>
-
-            <div className="rounded-xl border border-[#dee2e6] bg-white p-4">
-              {!selected ? (
-                <p className="py-10 text-center text-sm text-[#868e96]">
-                  选择左侧卡片查看规则与错题实例
-                </p>
-              ) : (
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-semibold text-[#212529]">
-                      {selected.title}
-                    </h2>
-                    <span className="rounded-full bg-[#f1f3f5] px-2 py-0.5 text-xs text-[#495057]">
-                      {selected.error_type}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-sm leading-6 text-[#495057]">{selected.rule}</p>
-                  <p className="mt-2 text-xs text-[#868e96]">
-                    共 {selected.occurrence_count} 条句子犯过，{selected.instance_count} 条例句
-                  </p>
-
-                  <div className="mt-3">
-                    {!showMistakes ? (
-                      <Button
-                        onClick={() => loadMistakes(0)}
-                        disabled={loadingMistakes}
-                        className="h-8 bg-[#0ca678] px-3 text-xs text-white hover:bg-[#12c493]"
-                      >
-                        {loadingMistakes ? '加载中…' : '查看错误列表'}
-                      </Button>
-                    ) : (
-                      <div className="space-y-2">
-                        {mistakes.map((mistake) => (
-                          <div
-                            key={mistake.id}
-                            data-testid="knowledge-instance"
-                            className="rounded-lg border border-[#dee2e6] bg-[#f8f9fa] p-2.5"
-                          >
-                            <p className="text-xs text-[#495057]">
-                              {mistake.source_text}
-                            </p>
-                            {mistake.fragment && (
-                              <p className="mt-1 text-xs">
-                                <span className="text-[#c92a2a] line-through">
-                                  {mistake.fragment}
-                                </span>
-                                {mistake.fix && (
-                                  <span className="ml-1 text-[#2b8a3e]">→ {mistake.fix}</span>
-                                )}
-                              </p>
-                            )}
-                            {mistake.reason && (
-                              <p className="mt-1 text-xs text-[#868e96]">{mistake.reason}</p>
-                            )}
-                          </div>
-                        ))}
-                        {mistakes.length < mistakeTotal && (
-                          <button
-                            type="button"
-                            onClick={() => loadMistakes(mistakes.length)}
-                            disabled={loadingMistakes}
-                            className="text-xs text-[#0a7053]"
-                          >
-                            {loadingMistakes ? '加载中…' : '加载更多'}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

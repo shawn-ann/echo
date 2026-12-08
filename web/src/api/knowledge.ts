@@ -1,11 +1,17 @@
 import { http } from './client'
 
+export interface KnowledgeExample {
+  text: string
+  note: string
+}
+
 export interface KnowledgePoint {
   id: string
   pattern_key: string
   title: string
   rule: string
   error_type: string
+  example: KnowledgeExample | null
   occurrence_count: number
   instance_count: number
   first_seen_at: string
@@ -51,7 +57,7 @@ export function fetchKnowledgePoint(id: string): Promise<KnowledgePoint> {
 
 export function fetchKnowledgePointMistakes(
   id: string,
-  limit = 20,
+  limit = 10,
   offset = 0,
 ): Promise<MistakesResponse> {
   const params = new URLSearchParams({
