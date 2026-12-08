@@ -253,4 +253,5 @@ git revert <本次部署架构提交>
 - **前端 API 指向**：构建时注入 `VITE_API_BASE_URL=/api/v1`（同源），由容器内 nginx `/api/` 反代到 `api:8000`。
 - **LLM 密钥只存在服务器 `.env`**，镜像内无密钥。
 - **不要直接改 `/etc/nginx/nginx.conf`**：新增应用只在 `conf.d/` 加独立站点文件，`nginx -t` 通过后再 reload。
+- **线上 `/etc/nginx/conf.d/echo.conf` 已由 certbot 接管**：它包含 certbot 写入的 443 段与证书路径，不要再用 `deploy/nginx/echo.conf` 模板覆盖（会退回占位路径导致 `nginx -t` 失败）。改端口或加配置时直接编辑该文件，`nginx -t` 通过后 reload；重跑 `deploy/setup-nginx.sh` 会自动跳过覆盖。`update.sh` 不碰 `/etc/nginx`。
 - 生产 compose 自包含：`deploy/docker-compose.prod.yml` 独立定义 db/api/web，不与本地开发用的根 `docker-compose.yml` 合并。
