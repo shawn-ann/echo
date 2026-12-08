@@ -36,7 +36,7 @@ class DailyReviewRequest(BaseModel):
 
 class CandidateActionRequest(DailyReviewRequest):
     index: int = Field(ge=0)
-    action: str = Field(pattern="^(knowledge|mistakes|ignore)$")
+    action: str = Field(pattern="^(record|ignore)$")
 
 
 class DailyReviewResponse(BaseModel):

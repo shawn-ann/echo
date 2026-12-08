@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.correction import Correction
@@ -189,18 +190,22 @@ async def generate_daily_review(
     return review, count, error_count
 
 
-def _merge_examples(existing: list[dict], new: list[dict]) -> list[dict]:
-    merged: list[dict] = []
-    seen = set()
-    for example in [*existing, *new]:
-        key = (example.get("source"), example.get("fragment"), example.get("fix"))
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(example)
-        if len(merged) >= 5:
-            break
-    return merged
+async def _reason_map(
+    session: AsyncSession, correction_ids: list[uuid.UUID]
+) -> dict[tuple[uuid.UUID, str], str]:
+    """按 (correction_id, fragment) 从原始纠错报告取错误原因。"""
+    if not correction_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Correction).where(Correction.id.in_(set(correction_ids)))
+        )
+    ).scalars()
+    reasons: dict[tuple[uuid.UUID, str], str] = {}
+    for correction in rows:
+        for error in (correction.report or {}).get("errors") or []:
+            reasons[(correction.id, error.get("fragment", ""))] = error.get("reason", "")
+    return reasons
 
 
 async def apply_candidate(
@@ -224,17 +229,17 @@ async def apply_candidate(
     if index >= len(summary.issues):
         raise ValueError("知识点候选不存在")
     issue = summary.issues[index]
+
     if action == "ignore":
         issue.status = "ignored"
-    elif action == "knowledge":
+    elif action == "record":
+        now = datetime.now(timezone.utc)
         point = await session.scalar(
             select(KnowledgePoint).where(
                 KnowledgePoint.user_id == user_id,
                 KnowledgePoint.pattern_key == issue.pattern_key,
             )
         )
-        now = datetime.now(timezone.utc)
-        examples = [example.model_dump(mode="json") for example in issue.examples]
         if point is None:
             point = KnowledgePoint(
                 user_id=user_id,
@@ -242,34 +247,70 @@ async def apply_candidate(
                 title=issue.title,
                 rule=issue.rule,
                 error_type=issue.type,
-                examples=examples,
-                occurrence_count=issue.count,
+                occurrence_count=0,
+                instance_count=0,
                 first_seen_at=now,
                 last_seen_at=now,
             )
             session.add(point)
             await session.flush()
         else:
-            point.occurrence_count += issue.count
-            point.last_seen_at = now
-            point.examples = _merge_examples(point.examples, examples)
-        issue.knowledge_point_id = point.id
-        issue.status = "added"
-    elif action == "mistakes":
+            point.title = issue.title
+            point.rule = issue.rule
+
+        existing_ids = set(
+            (
+                await session.execute(
+                    select(Mistake.correction_id).where(
+                        Mistake.knowledge_point_id == point.id
+                    )
+                )
+            ).scalars()
+        )
+        reasons = await _reason_map(
+            session,
+            [example.correction_id for example in issue.examples if example.correction_id],
+        )
+
+        inserted = 0
+        new_ids: set[uuid.UUID] = set()
         for example in issue.examples:
-            session.add(
-                Mistake(
+            stmt = (
+                pg_insert(Mistake)
+                .values(
                     user_id=user_id,
+                    knowledge_point_id=point.id,
                     correction_id=example.correction_id,
-                    knowledge_point_id=issue.knowledge_point_id,
                     error_type=issue.type,
                     source_text=example.source,
                     fragment=example.fragment,
                     fix=example.fix,
-                    reason=issue.advice,
+                    reason=reasons.get(
+                        (example.correction_id, example.fragment), ""
+                    )
+                    if example.correction_id
+                    else "",
+                    created_at=now,
                 )
+                .on_conflict_do_nothing(
+                    index_elements=["knowledge_point_id", "correction_id", "fragment"]
+                )
+                .returning(Mistake.id)
             )
-        issue.status = "mistakes"
+            if (await session.execute(stmt)).scalar() is not None:
+                inserted += 1
+                if example.correction_id and example.correction_id not in existing_ids:
+                    new_ids.add(example.correction_id)
+
+        point.instance_count += inserted
+        point.occurrence_count += len(new_ids)
+        if inserted:
+            point.last_seen_at = now
+        issue.knowledge_point_id = point.id
+        issue.status = "recorded"
+    else:
+        raise ValueError("不支持的操作")
+
     review.summary = summary.model_dump(mode="json")
     await session.commit()
     await session.refresh(review)

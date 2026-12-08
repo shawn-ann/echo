@@ -127,9 +127,9 @@ async def test_add_candidate_to_knowledge_base_and_mistakes():
             session, user_id, TODAY, "Asia/Shanghai", FakeReviewLLM()
         )
         updated = await apply_candidate(
-            session, user_id, TODAY, "Asia/Shanghai", 0, "knowledge"
+            session, user_id, TODAY, "Asia/Shanghai", 0, "record"
         )
-        assert updated.summary["issues"][0]["status"] == "added"
+        assert updated.summary["issues"][0]["status"] == "recorded"
         point = await session.scalar(
             select(KnowledgePoint).where(
                 KnowledgePoint.user_id == user_id,
@@ -141,6 +141,6 @@ async def test_add_candidate_to_knowledge_base_and_mistakes():
 
     async with async_session_factory() as session:
         review = await apply_candidate(
-            session, user_id, TODAY, "Asia/Shanghai", 0, "mistakes"
+            session, user_id, TODAY, "Asia/Shanghai", 0, "ignore"
         )
-        assert review.summary["issues"][0]["status"] == "mistakes"
+        assert review.summary["issues"][0]["status"] == "ignored"

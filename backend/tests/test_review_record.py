@@ -1,0 +1,89 @@
+from datetime import datetime, timedelta, timezone
+
+from app.db import async_session_factory
+from app.services.review_service import apply_candidate, generate_daily_review
+from tests.review_helpers import (
+    FakeReviewLLM,
+    add_correction,
+    count_cards,
+    get_card,
+    get_user_id,
+)
+
+TZ = "Asia/Shanghai"
+
+
+async def test_record_creates_card_and_instances():
+    user_id = await get_user_id()
+    await add_correction(
+        user_id, "Yesterday I go and study.", datetime.now(timezone.utc), ("go", "study")
+    )
+
+    async with async_session_factory() as session:
+        await generate_daily_review(
+            session, user_id, datetime.now(timezone.utc).date(), TZ, FakeReviewLLM(("go", "study"))
+        )
+        updated = await apply_candidate(
+            session, user_id, datetime.now(timezone.utc).date(), TZ, 0, "record"
+        )
+
+        point = await get_card(session, user_id)
+        assert point is not None
+        assert point.instance_count == 2
+        assert point.occurrence_count == 1  # 同一句里的两个片段只算一次
+        assert updated.summary["issues"][0]["status"] == "recorded"
+
+
+async def test_record_is_idempotent():
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go to school.", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+        await apply_candidate(session, user_id, today, TZ, 0, "record")
+        await apply_candidate(session, user_id, today, TZ, 0, "record")
+
+        point = await get_card(session, user_id)
+        assert point is not None
+        assert point.instance_count == 1
+        assert point.occurrence_count == 1
+
+
+async def test_record_appends_across_days_and_updates_last_seen():
+    user_id = await get_user_id()
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    yesterday = today - timedelta(days=1)
+
+    await add_correction(user_id, "Yesterday I go home.", now - timedelta(days=1))
+    await add_correction(user_id, "Yesterday I go to school.", now)
+
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, yesterday, TZ, FakeReviewLLM())
+        await apply_candidate(session, user_id, yesterday, TZ, 0, "record")
+        first = await get_card(session, user_id)
+        assert first is not None
+
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+        updated = await apply_candidate(session, user_id, today, TZ, 0, "record")
+
+        point = await get_card(session, user_id)
+        assert point is not None
+        assert point.instance_count == 2
+        assert point.occurrence_count == 2
+        assert point.last_seen_at > first.first_seen_at
+        assert updated.summary["issues"][0]["status"] == "recorded"
+
+
+async def test_ignore_marks_status_only():
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go to school.", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+        updated = await apply_candidate(session, user_id, today, TZ, 0, "ignore")
+
+        assert updated.summary["issues"][0]["status"] == "ignored"
+        assert await count_cards(session, user_id) == 0

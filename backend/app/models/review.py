@@ -77,6 +77,14 @@ class KnowledgePoint(Base):
 
 class Mistake(Base):
     __tablename__ = "mistakes"
+    __table_args__ = (
+        UniqueConstraint(
+            "knowledge_point_id",
+            "correction_id",
+            "fragment",
+            name="uq_mistakes_kp_correction_fragment",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
