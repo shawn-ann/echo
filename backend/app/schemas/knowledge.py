@@ -4,6 +4,11 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 
+class ExampleOut(BaseModel):
+    text: str
+    note: str = ""
+
+
 class KnowledgePointOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -12,6 +17,7 @@ class KnowledgePointOut(BaseModel):
     title: str
     rule: str
     error_type: str
+    example: ExampleOut | None = None
     occurrence_count: int
     instance_count: int
     first_seen_at: datetime

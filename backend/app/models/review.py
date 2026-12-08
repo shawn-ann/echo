@@ -61,6 +61,7 @@ class KnowledgePoint(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     rule: Mapped[str] = mapped_column(Text, nullable=False)
     error_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    example: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     instance_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     first_seen_at: Mapped[datetime] = mapped_column(

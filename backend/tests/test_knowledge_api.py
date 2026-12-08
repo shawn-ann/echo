@@ -260,3 +260,22 @@ async def test_null_correction_instances_are_unique():
         session.add(build())
         with pytest.raises(IntegrityError):
             await session.commit()
+
+
+async def test_list_returns_example_when_present(client):
+    token = await _login(client)
+    user_id = await _demo_user_id()
+    point = await _seed_card(user_id, "带示范的规则", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        row = await session.get(KnowledgePoint, point.id)
+        assert row is not None
+        row.example = {"text": "We visited the museum last weekend.", "note": "last weekend 用过去式"}
+        await session.commit()
+
+    body = (
+        await client.get(
+            "/api/v1/knowledge-points", headers={"Authorization": f"Bearer {token}"}
+        )
+    ).json()
+    assert body["items"][0]["example"]["text"] == "We visited the museum last weekend."
