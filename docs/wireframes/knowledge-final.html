@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>知识库 · 最终样式</title>
+<style>
+  :root {
+    --green:#0ca678; --green-dark:#0a7053; --green-soft:#e6fcf5;
+    --ink:#212529; --ink-2:#495057; --muted:#868e96; --line:#dee2e6; --bg:#f8f9fa; --red:#c92a2a;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#eef1f3; color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; line-height:1.5; }
+  .page { max-width:1280px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:18px; margin:0 0 6px; }
+  .sub { font-size:13px; color:var(--muted); margin:0 0 24px; }
+  .grid { display:flex; gap:32px; flex-wrap:wrap; align-items:flex-start; }
+  .caption { font-size:13px; font-weight:600; color:var(--ink-2); margin-bottom:10px; }
+  .caption span { font-weight:400; color:var(--muted); }
+
+  /* 桌面画布 */
+  .desktop {
+    width:760px; background:#fff; border:1px solid var(--line); border-radius:16px; padding:20px;
+    box-shadow:0 8px 24px rgba(0,0,0,.05);
+  }
+  .dhead { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:16px; }
+  .dhead h2 { font-size:17px; margin:0 0 2px; }
+  .dhead p { margin:0; font-size:12px; color:var(--muted); }
+  .search { width:220px; border:1px solid #ced4da; border-radius:10px; padding:8px 12px; font-size:13px; color:var(--muted); }
+
+  /* 规则列表 */
+  .rule-item {
+    display:flex; align-items:center; gap:12px; background:#fff;
+    border:1px solid var(--line); border-radius:12px; padding:14px 16px; cursor:pointer;
+  }
+  .rule-item + .rule-item { margin-top:8px; }
+  .rule-item:hover { background:#f8f9fa; }
+  .rule-item .main { flex:1; min-width:0; }
+  .rule-name { font-size:14px; font-weight:600; }
+  .rule-meta { font-size:12px; color:var(--muted); margin-top:3px; }
+  .rule-meta .count { color:var(--ink-2); }
+  .type { font-size:11px; color:var(--ink-2); background:#f1f3f5; border-radius:999px; padding:2px 8px; white-space:nowrap; }
+  .chev { color:#adb5bd; font-size:16px; }
+
+  /* 详情 */
+  .detail-head { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
+  .detail-head .name { font-size:17px; font-weight:600; }
+  .detail-meta { font-size:12px; color:var(--muted); margin-bottom:14px; }
+  .detail-meta .count { color:var(--ink-2); }
+  .ruletext { font-size:13px; color:var(--ink-2); background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .example { margin-top:12px; border:1px solid #b2f2e5; background:var(--green-soft); border-radius:10px; padding:12px 14px; }
+  .example .tag { font-size:11px; font-weight:600; color:var(--green-dark); }
+  .example .en { font-size:14px; margin-top:6px; }
+  .example .why { font-size:12px; color:#0b6b52; margin-top:4px; }
+  .btn { border:0; border-radius:9px; padding:8px 14px; font-size:12px; background:var(--green); color:#fff; }
+  .btn.block { width:100%; margin-top:14px; }
+  .subhead { font-size:12px; font-weight:600; color:var(--ink-2); margin:16px 0 8px; }
+  .inst { background:#fff; border:1px solid var(--line); border-radius:9px; padding:10px 12px; font-size:12px; color:var(--ink-2); }
+  .inst + .inst { margin-top:6px; }
+  .inst .frag { color:var(--red); text-decoration:line-through; margin-left:6px; }
+  .inst .fix { color:#2b8a3e; margin-left:4px; }
+  .inst .why { color:var(--muted); margin-top:3px; }
+  .more { margin-top:10px; text-align:center; font-size:12px; color:var(--green-dark); cursor:pointer; }
+  .back { width:28px; height:28px; border-radius:50%; background:#f1f3f5; display:grid; place-items:center; color:var(--ink-2); font-size:15px; }
+
+  /* 手机画布 */
+  .phone {
+    width:390px; height:740px; background:#fff; border:10px solid #111; border-radius:38px;
+    overflow:hidden; display:flex; flex-direction:column; box-shadow:0 14px 34px rgba(0,0,0,.12);
+  }
+  .status { height:28px; display:flex; align-items:center; justify-content:space-between; padding:0 22px; font-size:11px; color:#343a40; }
+  .mnav { display:flex; align-items:center; gap:10px; padding:6px 16px 12px; border-bottom:1px solid #f1f3f5; }
+  .mnav .title { font-size:15px; font-weight:600; }
+  .mbody { flex:1; overflow-y:auto; padding:14px 16px 20px; background:var(--bg); }
+  .mbody .search { width:100%; margin-bottom:12px; }
+  .mbody .rule-item { padding:12px 14px; }
+  .mbody .rule-name { font-size:13px; }
+  .mbody .rule-meta { font-size:11px; }
+  .mbody .detail-head .name { font-size:15px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>知识库 · 最终样式</h1>
+  <p class="sub">桌面与手机都采用「规则列表 → 详情」；列表与详情头部统一为：规则名称 + 错误记录 N 条 + 最近时间。</p>
+
+  <div class="grid">
+
+    <div>
+      <div class="caption">网页端 · 规则列表 <span>· 单列，宽度收敛</span></div>
+      <div class="desktop">
+        <div class="dhead">
+          <div>
+            <h2>知识库</h2>
+            <p>按最近记录时间排序，共 23 条规则</p>
+          </div>
+          <input class="search" placeholder="搜索规则或说明" />
+        </div>
+
+        <div class="rule-item">
+          <div class="main">
+            <div class="rule-name">过去时间要用过去式</div>
+            <div class="rule-meta">错误记录 <span class="count">12 条</span> · 最近 2 小时前</div>
+          </div>
+          <span class="type">时态错误</span>
+          <span class="chev">›</span>
+        </div>
+
+        <div class="rule-item">
+          <div class="main">
+            <div class="rule-name">可数名词单数要加冠词</div>
+            <div class="rule-meta">错误记录 <span class="count">5 条</span> · 最近 2 天前</div>
+          </div>
+          <span class="type">冠词错误</span>
+          <span class="chev">›</span>
+        </div>
+
+        <div class="rule-item">
+          <div class="main">
+            <div class="rule-name">避免中式直译</div>
+            <div class="rule-meta">错误记录 <span class="count">3 条</span> · 最近 5 天前</div>
+          </div>
+          <span class="type">表达不自然</span>
+          <span class="chev">›</span>
+        </div>
+
+        <div class="rule-item">
+          <div class="main">
+            <div class="rule-name">主谓一致</div>
+            <div class="rule-meta">错误记录 <span class="count">2 条</span> · 最近 35 分钟前</div>
+          </div>
+          <span class="type">语法错误</span>
+          <span class="chev">›</span>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="caption">网页端 · 详情 <span>· 同一宽度，返回列表</span></div>
+      <div class="desktop">
+        <div class="detail-head">
+          <div class="back">‹</div>
+          <div class="name">过去时间要用过去式</div>
+          <span class="type">时态错误</span>
+        </div>
+        <div class="detail-meta">错误记录 <span class="count">12 条</span> · 最近 2 小时前</div>
+
+        <p class="ruletext">出现 yesterday、last week 等过去时间词时，谓语要用过去式，而不是动词原形。</p>
+
+        <div class="example">
+          <div class="tag">AI 示范</div>
+          <div class="en">We visited the museum last weekend.</div>
+          <div class="why">last weekend 表示过去，visited 用过去式；如果写 visit 就重复了你常犯的错。</div>
+        </div>
+
+        <div class="subhead">错题例句</div>
+        <div class="inst">Yesterday I go to school.<span class="frag">go</span><span class="fix">→ went</span><div class="why">yesterday 表示过去，动词应使用过去式</div></div>
+        <div class="inst">Last week I go to the park.<span class="frag">go</span><span class="fix">→ went</span><div class="why">last week 是过去时间</div></div>
+        <div class="inst">I go home yesterday.<span class="frag">go</span><span class="fix">→ went</span><div class="why">yesterday 是过去时间</div></div>
+        <div class="more">加载更多（还有 9 条）</div>
+      </div>
+    </div>
+
+  </div>
+
+  <div style="height:36px"></div>
+
+  <div class="grid">
+
+    <div>
+      <div class="caption">手机端 · 规则列表</div>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="mnav"><div class="title">知识库</div></div>
+        <div class="mbody">
+          <input class="search" placeholder="搜索规则或说明" />
+          <div class="rule-item">
+            <div class="main">
+              <div class="rule-name">过去时间要用过去式</div>
+              <div class="rule-meta">错误记录 <span class="count">12 条</span> · 最近 2 小时前</div>
+            </div>
+            <span class="type">时态错误</span>
+            <span class="chev">›</span>
+          </div>
+          <div class="rule-item">
+            <div class="main">
+              <div class="rule-name">可数名词单数要加冠词</div>
+              <div class="rule-meta">错误记录 <span class="count">5 条</span> · 最近 2 天前</div>
+            </div>
+            <span class="type">冠词错误</span>
+            <span class="chev">›</span>
+          </div>
+          <div class="rule-item">
+            <div class="main">
+              <div class="rule-name">避免中式直译</div>
+              <div class="rule-meta">错误记录 <span class="count">3 条</span> · 最近 5 天前</div>
+            </div>
+            <span class="type">表达不自然</span>
+            <span class="chev">›</span>
+          </div>
+          <div class="rule-item">
+            <div class="main">
+              <div class="rule-name">主谓一致</div>
+              <div class="rule-meta">错误记录 <span class="count">2 条</span> · 最近 35 分钟前</div>
+            </div>
+            <span class="type">语法错误</span>
+            <span class="chev">›</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="caption">手机端 · 详情 <span>· 返回键回列表</span></div>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="mnav">
+          <div class="back">‹</div>
+          <div class="title">知识详情</div>
+        </div>
+        <div class="mbody">
+          <div class="detail-head">
+            <div class="name">过去时间要用过去式</div>
+            <span class="type">时态错误</span>
+          </div>
+          <div class="detail-meta">错误记录 <span class="count">12 条</span> · 最近 2 小时前</div>
+
+          <p class="ruletext">出现 yesterday、last week 等过去时间词时，谓语要用过去式。</p>
+
+          <div class="example">
+            <div class="tag">AI 示范</div>
+            <div class="en">We visited the museum last weekend.</div>
+            <div class="why">last weekend 表示过去，visited 用过去式。</div>
+          </div>
+
+            <div class="subhead">错题例句</div>
+          <div class="inst">Yesterday I go to school.<span class="frag">go</span><span class="fix">→ went</span><div class="why">yesterday 表示过去</div></div>
+          <div class="inst">Last week I go to the park.<span class="frag">go</span><span class="fix">→ went</span><div class="why">last week 是过去时间</div></div>
+          <div class="more">加载更多（还有 10 条）</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+</body>
+</html>

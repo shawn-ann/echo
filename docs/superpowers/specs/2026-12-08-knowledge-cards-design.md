@@ -33,9 +33,11 @@
 
 删除：`examples`（JSONB）
 
+新增 `example`（JSONB，可空）：AI 示范句，结构 `{text, note}`；仅在**新建规则**时生成一次，之后固定不变。生成失败留空，不阻塞记录。
+
 计数与时间字段（写入时维护，列表直接读，不聚合）：
 - `occurrence_count`：不同纠错条数
-- `instance_count`：实例行数（新增）
+- `instance_count`：实例行数
 - `first_seen_at` / `last_seen_at`：由实例时间维护，写入时更新
 
 ### `mistakes`
@@ -93,6 +95,8 @@ upsert knowledge_points by (user_id, pattern_key)
           first_seen_at = LEAST(旧值, 最早新实例时间), last_seen_at = now()
 ```
 
+- 新建规则时调用一次 LLM 生成示范句，写入 `knowledge_points.example`；规则已存在则沿用旧例句
+- 示范句内容：「一句正确示范 + 一句它如何体现这条规则」，用中文解释，英文句子本身不加中文
 - 候选 `status` 简化为 `recorded` / `ignored`（不再有 `existing` / `added` / `mistakes`）
 - 已记录过的候选再次生成复盘时显示「已记录 · 本次新增 N 条例句」
 - `ReviewIssue.count` 仅用于 issues 排序，不再写入卡片
@@ -135,7 +139,7 @@ upsert knowledge_points by (user_id, pattern_key)
 
 ### `GET /api/v1/knowledge-points/{id}`
 
-只返回卡片本身（规则 + 存储的计数与时间），不带实例列表。
+返回卡片本身（规则 + `example` + 存储的计数与时间），不带实例列表。
 
 ### `GET /api/v1/knowledge-points/{id}/mistakes`
 
@@ -145,11 +149,22 @@ upsert knowledge_points by (user_id, pattern_key)
 
 ## 前端
 
-- 侧边栏新增「知识库」入口（`/knowledge`）
-- 列表页：卡片显示规则名、类型标签、`occurrence_count`（「12 条句子」）、最近出现时间；点击进入详情
-- 详情：规则说明 + 「查看错误列表」入口；点击后请求实例接口，原句/错误片段/正确写法列表，分页加载
+**一个页面 + URL 参数驱动**：`/knowledge` 显示列表，`/knowledge?id=<id>` 显示详情（桌面/手机同一套路由）。
+
+- 桌面与手机都采用「规则列表 → 详情」，不再有左右两栏
+- 列表项：
+
+```
+规则名称（title）                        [error_type]
+错误记录 12 条 · 最近 2 小时前
+```
+
+- 详情头部与列表一致：规则名称 + 类型标签 + 「错误记录 N 条 · 最近 …」
+- 详情内容顺序：规则说明 → AI 示范（`example` 为空则不渲染）→ 错题例句 → 「加载更多」
+- 进入详情自动请求实例第一页（10 条），底部「加载更多（还有 N 条）」
+- 返回：清掉 `id` 参数（`replace: false`，浏览器返回键可用），保留搜索词、已加载列表与滚动位置
+- 时间格式：`最近 35 分钟前` / `最近 2 小时前` / `最近 3 天前`，超过 30 天显示日期
 - 空态：「还没有记录的错误，去复盘页记录一条」
-- 加载/错误/登录失效沿用现有页面模式
 
 ## 影响面
 
@@ -163,8 +178,14 @@ upsert knowledge_points by (user_id, pattern_key)
 - 迁移：回填数量与 `examples` 条数一致；`knowledge_point_id` 非空；唯一约束生效
 - 记录：新规则创建、已有规则追加、重复记录不新增（计数不变）、同一句多片段只计一次 `occurrence_count`、存储值与子表重算值一致
 - 接口：卡片列表不返回实例；实例接口分页倒序
-- 读：排序、分页、`q` 过滤、越权 404
+- 读：排序、分页、`q` 过滤、越权 404、`example` 返回
 - E2E：复盘记录 → 知识库出现卡片 → 实例展开 → 重复记录不重复
+
+## 生成校验
+
+- 示范句必须包含规则中的目标结构；后端只校验 JSON 结构与非空，不校验语义
+- LLM 调用失败/超时：`example = null`，日志记录，记录动作仍成功
+- 同一 `pattern_key` 再次记录不重新生成，避免例句随练习漂移
 
 ## 待定（后续单独设计）
 

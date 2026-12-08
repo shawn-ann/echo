@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>知识库 · 两种布局方案</title>
+<style>
+  :root {
+    --green: #0ca678;
+    --green-dark: #0a7053;
+    --green-soft: #e6fcf5;
+    --ink: #212529;
+    --ink-2: #495057;
+    --muted: #868e96;
+    --line: #dee2e6;
+    --bg: #f8f9fa;
+    --red: #c92a2a;
+    --red-soft: #fff5f5;
+    --purple: #7048e8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    line-height: 1.5;
+  }
+  .page { max-width: 1120px; margin: 0 auto; padding: 24px 20px 60px; }
+  .label {
+    display: flex; align-items: baseline; gap: 10px; margin: 40px 0 12px;
+  }
+  .label:first-child { margin-top: 0; }
+  .label h2 { font-size: 18px; margin: 0; }
+  .label span { font-size: 13px; color: var(--muted); }
+  .frame {
+    background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px;
+  }
+  .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  .head h1 { font-size: 17px; margin: 0 0 2px; }
+  .head p { margin: 0; font-size: 12px; color: var(--muted); }
+  .search {
+    width: 240px; border: 1px solid #ced4da; border-radius: 10px; padding: 8px 12px;
+    font-size: 13px; color: var(--muted); background: #fff;
+  }
+  .card {
+    border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden;
+  }
+  .card + .card { margin-top: 10px; }
+  .card.open { border-color: #b2f2e5; }
+  .card-row {
+    display: flex; align-items: center; gap: 12px; padding: 14px 16px; cursor: pointer;
+  }
+  .card-row .main { flex: 1; min-width: 0; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .card-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .type {
+    font-size: 11px; color: var(--ink-2); background: #f1f3f5;
+    border-radius: 999px; padding: 2px 8px; white-space: nowrap;
+  }
+  .chev { color: var(--muted); font-size: 13px; }
+  .card.open .chev { transform: rotate(90deg); color: var(--green); }
+  .body { padding: 0 16px 16px; border-top: 1px solid #f1f3f5; }
+  .rule { font-size: 13px; color: var(--ink-2); margin: 12px 0 0; }
+  .stats { display: flex; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .stats b { color: var(--ink-2); }
+  .example {
+    margin-top: 14px; border: 1px solid #b2f2e5; background: var(--green-soft);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .example .tag {
+    font-size: 11px; color: var(--green-dark); font-weight: 600; letter-spacing: .2px;
+  }
+  .example .en { font-size: 14px; color: var(--ink); margin-top: 6px; }
+  .example .why { font-size: 12px; color: #0b6b52; margin-top: 4px; }
+  .actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+  .btn {
+    border: 0; border-radius: 9px; padding: 7px 13px; font-size: 12px; cursor: pointer;
+    background: var(--green); color: #fff;
+  }
+  .btn.ghost { background: #fff; color: var(--ink-2); border: 1px solid #ced4da; }
+  .link { font-size: 12px; color: var(--green-dark); background: none; border: 0; cursor: pointer; padding: 0; }
+  .instances { margin-top: 12px; display: grid; gap: 8px; }
+  .inst {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px;
+    font-size: 12px; color: var(--ink-2);
+  }
+  .inst .frag { color: var(--red); text-decoration: line-through; margin-left: 6px; }
+  .inst .fix { color: #2b8a3e; margin-left: 4px; }
+  .inst .why { color: var(--muted); margin-top: 3px; }
+  .split { display: grid; grid-template-columns: 300px 1fr; gap: 14px; }
+  .list { display: grid; gap: 8px; align-content: start; }
+  .mini {
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; cursor: pointer;
+  }
+  .mini.active { border-color: var(--green); background: var(--green-soft); }
+  .mini .t { font-size: 13px; font-weight: 600; }
+  .mini .m { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .pane { border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-height: 360px; }
+  .pane .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 90px 0; }
+  .subhead { font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 16px 0 8px; }
+  .note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  @media (max-width: 860px) {
+    .split { grid-template-columns: 1fr; }
+    .search { width: 100%; }
+    .head { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="label">
+    <h2>方案 A · 列表内展开</h2>
+    <span>点击卡片就地展开知识介绍，再按需展开错题列表</span>
+  </div>
+
+  <div class="frame" id="opt-a">
+    <div class="head">
+      <div>
+        <h1>知识库</h1>
+        <p>按最近记录时间排序，共 23 条规则</p>
+      </div>
+      <input class="search" placeholder="搜索规则或说明" />
+    </div>
+
+    <div class="card open">
+      <div class="card-row">
+        <div class="main">
+          <div class="card-title">过去时间要用过去式</div>
+          <div class="card-meta">12 条句子 · 15 条例句 · 最近 2 小时前</div>
+        </div>
+        <span class="type">时态错误</span>
+        <span class="chev">›</span>
+      </div>
+      <div class="body">
+        <p class="rule">出现 yesterday、last week 等过去时间词时，谓语要用过去式，而不是动词原形。</p>
+        <div class="stats"><span><b>第一次</b> 11 月 20 日</span><span><b>最近</b> 今天 10:02</span></div>
+
+        <div class="example">
+          <div class="tag">AI 示范</div>
+          <div class="en">We visited the museum last weekend.</div>
+          <div class="why">last weekend 表示过去，visited 用过去式；如果写 visit 就重复了你常犯的错。</div>
+        </div>
+
+        <div class="actions">
+          <button class="btn">查看错误列表</button>
+          <button class="link">加入练习（后续）</button>
+        </div>
+
+        <div class="instances">
+          <div class="inst">
+            Yesterday I go to school.
+            <span class="frag">go</span><span class="fix">→ went</span>
+            <div class="why">yesterday 表示过去，动词应使用过去式</div>
+          </div>
+          <div class="inst">
+            Last week I go to the park.
+            <span class="frag">go</span><span class="fix">→ went</span>
+            <div class="why">last week 是过去时间</div>
+          </div>
+          <div class="inst">
+            I go home yesterday.
+            <span class="frag">go</span><span class="fix">→ went</span>
+            <div class="why">yesterday 是过去时间</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-row">
+        <div class="main">
+          <div class="card-title">可数名词单数要加冠词</div>
+          <div class="card-meta">5 条句子 · 6 条例句 · 最近 2 天前</div>
+        </div>
+        <span class="type">冠词错误</span>
+        <span class="chev">›</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-row">
+        <div class="main">
+          <div class="card-title">避免中式直译</div>
+          <div class="card-meta">3 条句子 · 4 条例句 · 最近 5 天前</div>
+        </div>
+        <span class="type">表达不自然</span>
+        <span class="chev">›</span>
+      </div>
+    </div>
+
+    <p class="note">滚动到底部继续加载更多（每页 20 条）。</p>
+  </div>
+
+  <div class="label">
+    <h2>方案 B · 左列表 + 右详情</h2>
+    <span>选中卡片后在右侧展示知识介绍与错题，列表保持紧凑</span>
+  </div>
+
+  <div class="frame" id="opt-b">
+    <div class="head">
+      <div>
+        <h1>知识库</h1>
+        <p>按最近记录时间排序，共 23 条规则</p>
+      </div>
+      <input class="search" placeholder="搜索规则或说明" />
+    </div>
+
+    <div class="split">
+      <div class="list">
+        <div class="mini active">
+          <div class="t">过去时间要用过去式</div>
+          <div class="m">12 条句子 · 最近 2 小时前</div>
+        </div>
+        <div class="mini">
+          <div class="t">可数名词单数要加冠词</div>
+          <div class="m">5 条句子 · 最近 2 天前</div>
+        </div>
+        <div class="mini">
+          <div class="t">避免中式直译</div>
+          <div class="m">3 条句子 · 最近 5 天前</div>
+        </div>
+        <div class="mini">
+          <div class="t">主谓一致</div>
+          <div class="m">2 条句子 · 最近 6 天前</div>
+        </div>
+      </div>
+
+      <div class="pane">
+        <div style="display:flex;align-items:center;gap:8px">
+          <div class="card-title" style="font-size:15px">过去时间要用过去式</div>
+          <span class="type">时态错误</span>
+        </div>
+        <p class="rule">出现 yesterday、last week 等过去时间词时，谓语要用过去式，而不是动词原形。</p>
+        <div class="stats"><span><b>12</b> 条句子犯过</span><span><b>15</b> 条例句</span><span><b>最近</b> 今天 10:02</span></div>
+
+        <div class="example">
+          <div class="tag">AI 示范</div>
+          <div class="en">We visited the museum last weekend.</div>
+          <div class="why">last weekend 表示过去，visited 用过去式；如果写 visit 就重复了你常犯的错。</div>
+        </div>
+
+        <div class="actions">
+          <button class="btn">查看错误列表</button>
+        </div>
+
+        <div class="subhead">错题例句</div>
+        <div class="instances">
+          <div class="inst">
+            Yesterday I go to school.
+            <span class="frag">go</span><span class="fix">→ went</span>
+            <div class="why">yesterday 表示过去，动词应使用过去式</div>
+          </div>
+          <div class="inst">
+            Last week I go to the park.
+            <span class="frag">go</span><span class="fix">→ went</span>
+            <div class="why">last week 是过去时间</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
