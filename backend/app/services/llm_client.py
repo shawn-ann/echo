@@ -242,6 +242,15 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
             ensure_ascii=False,
         )
 
+    if "TASK: KNOWLEDGE_EXAMPLE" in system:
+        return json.dumps(
+            {
+                "text": "We visited the museum last weekend.",
+                "note": "last weekend 表示过去，visited 用过去式。",
+            },
+            ensure_ascii=False,
+        )
+
     if "You are an English coach" in system:
         return _coach_mock_response(last)
 
