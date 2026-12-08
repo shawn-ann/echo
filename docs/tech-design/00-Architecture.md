@@ -1,7 +1,7 @@
 # 整体架构设计文档（00-Architecture）
 
 **产品**：地道英语纠错 · 智能笔记本
-**版本**：V1.2 | **状态**：草稿 | **日期**：2026年8月
+**版本**：V2.0 | **状态**：草稿 | **日期**：2026年12月
 **对应 PRD**：`PRD/Overview.md`（总纲）、`PRD/pages/01-Login.md`、`PRD/pages/02-Correction.md`
 
 > 本文档为技术设计总纲，回答「系统如何搭建」，定义**顶层契约**（技术选型、项目结构、数据契约、接口约定、AI 接入契约、部署）。功能级详细设计（页面组件、业务流程、场景矩阵）见各功能设计文档：
@@ -56,18 +56,22 @@
 
 | 模块 | 位置 | 职责 |
 |------|------|------|
-| `web` 前端 | `backend/` 之外独立工程 | 登录页、纠错主页、笔记列表页（`AppLayout` 左侧 sidebar 导航 + 退出）；状态管理、组件、API 客户端 |
-| `api` 后端 | `backend/` | 认证、会话/消息 CRUD、笔记（保存去重/列表/详情/删除）、AI 编排（意图判定/纠错报告/追问/笔记规则归纳）、错误处理 |
-| `db` 数据库 | PostgreSQL | users/sessions/messages/reports/notes/note_cases 持久化 |
-| `llm` 外部服务 | OpenAI 兼容 | 文本纠错、问答生成、笔记规则归纳与去重匹配 |
+| `web` 前端 | `web/` | 登录页、单条纠错页（`/correction/stream`）、Coach 页（`/coach`）、复盘页（`/review`）；侧边栏导航 + 退出；SSE 增量渲染 |
+| `api` 后端 | `backend/` | 认证、单条纠错流式输出与入库、纠错历史分页、每日复盘与知识点/错题沉淀、Coach 流式端点 |
+| `db` 数据库 | PostgreSQL | `users` / `sessions` / `corrections` / `daily_reviews` / `knowledge_points` / `mistakes` |
+| `llm` 外部服务 | OpenAI 兼容 | 纠错报告、Coach 问答、复盘总结与知识点归类 |
 
 ### 2.3 请求链路
 
-**登录**：浏览器 → nginx → FastAPI `/api/v1/auth/login` → 校验固定账号 → 签发 token → 返回 → 前端持久化 localStorage → 跳转纠错主页
+**登录**：浏览器 → 宿主 nginx → web 容器 nginx → FastAPI `POST /api/v1/auth/login` → 校验种子账号 → 签发 opaque token（DB 存哈希，见 `01-Login.md`）→ 前端写入 localStorage → 跳转 `/correction/stream`
 
-**纠错**：浏览器 → FastAPI `/api/v1/messages` → 组装上下文（最近 N 条）→ LLM 意图判定 → 纠错则请求结构化报告 → 解析/校验 → 入库 → 返回前端
+**纠错**：浏览器 `POST /api/v1/correction/stream`（SSE）→ 后端以 Coach 提示词调用 LLM 流式输出 → 增量 JSON 解析并映射为领域事件 → 前端逐条渲染 → 流结束且校验通过后写入 `corrections` → 发送 `done`（含 `correction_id`）。失败/中断不落库。
 
-**追问**：同上链路，意图判定为追问 → LLM 纯文本讲解 → 入库 → 返回
+**历史**：`GET /api/v1/corrections?limit=10&before=<cursor>`（keyset 分页，可选 `from` / `to`）→ 返回倒序记录 + `next_cursor` / `has_more`
+
+**复盘**：`GET /api/v1/reviews/daily?date&timezone` 读取当天统计与缓存；无缓存或已过期时由用户手动触发 `POST /api/v1/reviews/daily/generate` → LLM 生成汇总 → 写入 `daily_reviews`；候选操作走 `POST /api/v1/reviews/daily/candidate`
+
+**Coach**：`POST /api/v1/coach/stream`（SSE，受 `COACH_MVP_ENABLED` 控制，默认关闭）
 
 ## 三、项目结构
 
@@ -76,108 +80,105 @@ echo/
 ├── backend/                 FastAPI 工程
 │   ├── app/
 │   │   ├── main.py          应用入口
-│   │   ├── core/            配置、安全、LLM 客户端
-│   │   ├── models/          SQLAlchemy 模型
-│   │   ├── schemas/         Pydantic 模型
-│   │   ├── routers/         API 路由（auth / messages）
-│   │   └── services/        业务逻辑（意图判定、报告解析、上下文组装）
+│   │   ├── core/            配置、错误、种子账号
+│   │   ├── models/          SQLAlchemy 模型（user/session/correction/review）
+│   │   ├── schemas/         Pydantic 模型（coach/correction_stream/review/auth）
+│   │   ├── routers/         API 路由（auth / health / correction / coach / reviews）
+│   │   ├── prompts/         提示词（coach / review / golden_cases.json）
+│   │   ├── scripts/         提示词评测脚本
+│   │   └── services/        业务逻辑（流式纠错、增量 JSON 解析、事件映射、复盘、LLM 客户端）
 │   ├── alembic/             DB 迁移
+│   ├── docs/prompts/        提示词评测报告
 │   ├── Dockerfile
-│   └── pyproject.toml / requirements.txt
+│   └── requirements.txt
 ├── web/                     React SPA 工程
 │   ├── src/
-│   │   ├── components/      组件（Button/Input/Card 等 + 业务组件）
-│   │   ├── pages/           页面（Login / Correction）
-│   │   ├── api/             API 客户端（fetch 封装、鉴权头注入）
-│   │   ├── store/           状态管理
-│   │   └── styles/          Tailwind 主题 token（映射 Visual-Style.md）
-│   ├── nginx.conf           托管 SPA + 反代 /api
+│   │   ├── components/      组件（Button/Input 等 + AppLayout / Sidebar）
+│   │   ├── pages/           Login / CorrectionStreamPage / CoachPage / ReviewPage
+│   │   ├── api/             API 客户端（client / auth / correction / coach / review）
+│   │   └── styles/          Tailwind 主题 token
+│   ├── nginx.conf           托管 SPA + 反代 /api（关缓冲以支持 SSE）
+│   ├── tests/e2e/           Playwright
 │   ├── Dockerfile
 │   └── package.json / vite.config.ts
-├── miniapp/                  （预留）后期小程序子项目，本期不创建实际工程
-├── docker-compose.yml        db / api / web 三服务编排
-├── docs/                     PRD / tech-design / superpowers
-└── README.md
+├── deploy/                  生产部署（compose / update.sh / nginx 模板 / 备份）
+├── docs/                    PRD / tech-design / wireframes / superpowers
+└── docker-compose.yml       本地开发三服务编排
 ```
-
-> **预留说明**：`miniapp/` 本期仅占位，后期新增小程序子项目时在此目录独立工程，复用 `backend` API 与顶层契约。
 
 ## 四、顶层数据契约
 
 ### 4.1 实体总览
 
-> **命名约定**：本文档中「会话」指登录会话（`sessions`，认证令牌），「对话」指会话流（`session_conversations`，纠错历史）；二者为独立概念，勿混淆。**登录会话存储于数据库（`sessions` 表）**（详见 `01-Login.md` §2.2）。
+> **命名约定**：「登录会话」= `sessions`（认证令牌）；「纠错记录」= `corrections`（一次提交）。二者独立，勿混淆。
+>
+> 旧的 `session_conversations` / `messages` / `correction_reports` 与笔记表已随单条纠错改造删除（迁移 `b7c1d2e3f4a5`）；复盘相关表由 `e5f6a7b8c9d0` 创建。
 
 | 实体 | 说明 | 归属文档 |
 |------|------|----------|
-| `users` | 账号（MVP 固定种子账号，含 `username`/`password_hash`/`status`） | `01-Login.md` 细化 |
-| `sessions` | 登录会话（认证令牌，**DB 持久化**，含 token 哈希/有效期） | `01-Login.md` 细化 |
-| `session_conversations` | 对话（会话流，DB 持久化） | `02-Correction.md` 细化 |
-| `messages` | 消息（含消息 ID，DB 持久化） | `02-Correction.md` 细化 |
-| `correction_reports` | 纠错报告（独立对象，自带 ID，DB 持久化） | `02-Correction.md` 细化 |
-| `notes` | 全局规则库（跨用户共享，按 `rule_title` 语义唯一，含标题/说明） | 本文件 §4.4 细化 |
-| `note_cases` | 个人案例（引用全局笔记，含例句/来源文本，按账号隔离） | 本文件 §4.4 细化 |
+| `users` | 账号（MVP 固定种子账号，`username` / `password_hash` / `status`） | `01-Login.md` |
+| `sessions` | 登录会话（opaque token 的 SHA-256 哈希、有效期） | `01-Login.md` |
+| `corrections` | 单条纠错记录（原文 + 结构化报告 JSONB） | `02-Correction.md` |
+| `daily_reviews` | 每日复盘缓存（汇总 JSONB + 统计快照，用于判断过期） | 本文件 §4.3 |
+| `knowledge_points` | 知识点（按 `pattern_key` 跨天全局去重） | 本文件 §4.3 |
+| `mistakes` | 错题集条目（引用纠错记录与知识点） | 本文件 §4.3 |
 
-### 4.2 会话与消息（顶层约定）
+### 4.2 纠错记录（`corrections`）
 
-- 按 `session_conversations → messages` 建模，`messages` 含唯一 `id`
-- **纠错报告为独立数据对象**（自带 `report_id`），便于追问指代与后续错题提取（F-03）
-- MVP 界面仅一个大会话，数据层预留对话维度，后期多对话管理为增量 UI 工作
-- 登录会话 `sessions` 与对话 `session_conversations` 相互独立（见 §4.1 命名约定）；均持久化于 DB（登录会话存 `sessions` 表，对话/消息/报告存各自表），服务重启/多 worker 下登录态不丢失
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | UUID | 主键 |
+| `user_id` | UUID FK → `users.id`（CASCADE） | 按账号隔离 |
+| `mode` | varchar(32) | 当前固定 `correction`，为后续模式预留 |
+| `source_text` | text | 用户提交的原文 |
+| `report` | JSONB | `{schema_version, errors[], rewrites[]}`，见下 |
+| `schema_version` | int | 报告结构版本，当前 `1` |
+| `duration_ms` | int nullable | 本次 LLM 耗时 |
+| `model` | varchar(128) nullable | 预留 |
+| `created_at` | timestamptz | 索引 `(user_id, created_at, id)` 支撑 keyset 分页 |
 
-#### 4.2.1 对话示例（`session_conversations` 是什么）
+`report` 结构：
 
-登录用户进入纠错主页后，**整个会话流就是一条对话记录**，其下挂一串消息（含纠错报告）：
-
-```
-session_conversations（对话表，DB 持久化）
-┌──────────────────────────────────────────────────────┐
-│ id: "conv_001"                                        │
-│ user_id: "u_1"                                        │
-│ created_at: 2026-08-08T10:00:00Z                     │
-└──────────────────────────────────────────────────────┘
-        │  1:N（按时间正序，每条含 id）
-        ▼
-messages（消息表，DB 持久化）
-┌───────┬────────┬────────────┬───────────────────────────┐
-│ id    │ role   │ 类型        │ content                    │
-├───────┼────────┼────────────┼───────────────────────────┤
-│ msg_1 │ user   │ correction │ "Yesterday I go to the..." │
-│ msg_2 │ ai     │ report     │ report_id: "rep_001"       │
-│ msg_3 │ user   │ follow-up  │ "为什么不能加 very？"       │
-│ msg_4 │ ai     │ plain_text │ "delicious 是极限形容词…"   │
-└───────┴────────┴────────────┴───────────────────────────┘
-        │  1:1（报告为独立对象，便于追问指代/错题提取）
-        ▼
-correction_reports（纠错报告表，DB 持久化）
-┌──────────────────────────────────────────────────────┐
-│ report_id: "rep_001"                                  │
-│ message_id: "msg_2"                                   │
-│ structure: {错误分析: [...], 改写: {...}}（JSONB）      │
-└──────────────────────────────────────────────────────┘
+```json
+{
+  "schema_version": 1,
+  "errors": [
+    {
+      "severity": "Critical | Major | Minor",
+      "fragment": "原文中的错误片段",
+      "type": "错误类型",
+      "reason": "中文解释",
+      "fix": "修正片段"
+    }
+  ],
+  "rewrites": [
+    {"id": "formal", "text": "正式表达", "note": "可省略"},
+    {"id": "casual", "text": "日常表达"},
+    {"id": "minimal", "text": "最小修正"}
+  ]
+}
 ```
 
-> **对比**：登录会话 `sessions`（DB，认证凭证）`token_hash → {user_id, expires_at}` 只回答「是否已登录」；对话 `session_conversations`（DB）回答「这个用户的纠错历史是什么」。二者无关联、生命周期不同，勿混淆。
+- 流式过程中推送的 `report_start` 携带 `mode`，`done` 事件携带完整 `report` 与 `correction_id`
+- 纠错报告不含知识点/learning 字段；知识点由复盘环节另行归纳
 
-### 4.3 推理上下文与触顶截断（顶层约定）
+### 4.3 复盘与知识点沉淀
 
-- **数据库始终存全量历史**
-- LLM 上下文：取当前会话**最近 N 条消息**（N 具体值由 `02-Correction.md` 或实现配置定义），防止上下文窗口溢出
-- 不牺牲历史完整性：展示仍加载全量，仅送入 LLM 的上下文做截断
+| 表 | 关键字段 | 说明 |
+|----|----------|------|
+| `daily_reviews` | `user_id` / `review_date` / `timezone` / `summary` JSONB / `correction_count` / `error_count` / `source_last_at` | 唯一约束 `(user_id, review_date, timezone)`；`summary` 为 `{overview, issues[], suggestions[]}`；统计快照用于判断「新增纠错后是否过期」 |
+| `knowledge_points` | `user_id` / `pattern_key` / `title` / `rule` / `error_type` / `examples` JSONB / `occurrence_count` / `first_seen_at` / `last_seen_at` | 唯一约束 `(user_id, pattern_key)`，跨天去重；`examples` 保留来源原句，最多 5 条 |
+| `mistakes` | `user_id` / `correction_id` / `knowledge_point_id` / `error_type` / `source_text` / `fragment` / `fix` / `reason` | 错题集条目；关联记录删除时置空（SET NULL） |
 
-### 4.4 笔记数据模型（记笔记 F-02）
+- 复盘必须由用户手动触发，不自动调用 LLM；缓存命中时直接返回
+- 当天纠错条数、错误数或最后时间晚于快照时标记 `stale`，前端提示「重新生成」，仍不自动生成
+- 知识点候选的 `count` 由复盘模型给出，后端只校验 `examples` 的 `source` 是否存在于当天记录；界面当前不展示次数
 
-> 记笔记：从纠错结果一键保存错误为笔记，供后续复习（F-03）使用。规则与案例分离：`notes` 为**全局规则库**（跨用户共享），`note_cases` 为**个人案例**（按账号隔离）。
+### 4.4 上下文策略
 
-| 表 | 字段 | 说明 |
-|----|------|------|
-| `notes` | `id`(UUID) / `rule_title` / `description` / `created_at` / `updated_at` | 全局规则库，无 `user_id`；保存时按 `rule_title` 去重（命中则复用，不新建） |
-| `note_cases` | `id`(UUID) / `note_id`(FK→`notes.id`, **CASCADE**) / `user_id`(FK→`users.id`, **CASCADE**) / `example` / `source_text` / `source_message_id`(FK→`messages.id`, **SET NULL**) / `created_at` | 个人案例，一条案例对应一位用户的一条错题记录；删消息不删案例 |
-
-- **保存链路（异步化）**：`POST /api/v1/notes/save` 携带 `message_id`/`source_text`/`errors` → **同步返回 `202 {accepted:true}`**（毫秒级，不等 LLM）；实际生成通过 `FastAPI.BackgroundTasks` **后台异步执行**（独立 session，`async_session_factory` 自建，请求内 `Depends(get_db)` session 生命周期随请求结束即关闭）→ 单次 LLM 调用归纳规则 + 去重匹配（复用 `LLMClient`；后台任务内 LLM 失败记日志、静默丢弃，不向上抛）→ 命中已有规则仅追加 `note_cases`，未命中先建 `notes` 再追加案例
-- LLM 错误处理详表与实现细节见 `notes-async-save` 设计 spec；后台入账完成后，刷新笔记列表页（`GET /notes`）才可见最终结果
-- **读取/删除**：`GET /api/v1/notes`（列表：按最近案例时间倒序，含 `case_count`）、`GET /api/v1/notes/{note_id}`（详情，仅返回当前用户的案例）、`DELETE /api/v1/notes/{note_id}`（删除当前用户全部案例，**保留全局规则**）、`DELETE /api/v1/notes/{note_id}/cases/{case_id}`（删除单个案例）
-- 列表/详情/删除均按当前登录用户过滤 `note_cases`，全局 `notes` 跨用户共享
+- 单条纠错不携带历史对话，每次请求只提交当前 `content`（≤2000 字符）
+- 历史记录完整保存在 `corrections`，前端按天分组、每页 10 条向上加载
+- `CONTEXT_LIMIT` / `CORRECTION_STYLE` 为遗留配置项，当前纠错链路未使用
 
 ## 五、顶层接口约定
 
@@ -205,9 +206,11 @@ correction_reports（纠错报告表，DB 持久化）
 | 404 | 资源不存在 |
 | 429 | 限流（LLM 成本控制预留） |
 | 500 | 服务异常 |
-| 502 | LLM 返回无效（纠错功能，详见 `02-Correction.md` §4.3） |
+| 502 | LLM 返回无效（非流式接口，如复盘生成校验失败） |
 | 503 | 服务降级/不可用（如 db 异常时的健康检查、LLM 未配置） |
-| 504 | LLM 调用超时（纠错功能，详见 `02-Correction.md` §4.3） |
+| 504 | LLM 调用超时（非流式接口，如复盘生成） |
+
+> 流式接口（纠错 / Coach）在响应建立后不再改变 HTTP 状态，失败以 SSE `error` 事件返回（见 §6.3）。
 
 **健康检查**：`GET /api/v1/health`（**无需鉴权**）
 
@@ -223,19 +226,30 @@ correction_reports（纠错报告表，DB 持久化）
 
 ### 6.1 接入方式
 
-- OpenAI 兼容 Chat Completions API
-- 配置项：`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`（环境变量注入，见 §七）
-- **非流式**（纠错报告一次性返回，保证结构完整可读，匹配 PRD 刻意取舍）
+- OpenAI 兼容 Chat Completions API（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`）
+- **流式**（SSE）：`/api/v1/correction/stream` 与 `/api/v1/coach/stream` 均以 `text/event-stream` 输出，代理需关闭缓冲（见 §7.1）
+- `LLM_MODE=mock` 时返回确定性 Mock 响应，供测试与演示；`""` 走真实调用
+- 思考模式由 `LLM_THINKING_PARAM`（参数名）与 `LLM_THINKING_ALWAYS_ON`（仅思考模型必须固定开启）控制
 
 ### 6.2 结构化输出
 
-- 纠错报告通过 JSON 结构化输出（system prompt 约束 JSON schema + Pydantic 校验）
-- 意图判定、纠错报告生成等**具体机制属纠错功能行为**，细节见 `02-Correction.md`，本文档不展开
+- 纠错与复盘均要求模型输出 JSON，后端用 Pydantic 校验；校验失败不落库
+- 流式链路使用增量 JSON 解析，只把已闭合的字段转成事件，避免半截字符串上屏
+- 纠错提示词只定义 `errors` + `rewrites`；复盘提示词负责归并同类问题、生成知识点候选
 
-### 6.3 意图判定顶层规则
+### 6.3 SSE 事件契约
 
-- **AI 判断为主**（结合会话上下文），产品层兜底规则见 PRD `02-Correction.md` §4.3
-- 意图判定的具体判定流程与提示词测试矩阵见 `02-Correction.md`（§4.3、§八），本文档仅定义顶层约束
+| 事件 | 载荷 | 说明 |
+|------|------|------|
+| `reasoning` | `{text}` | 思考片段（模型思考开启时） |
+| `report_start` | `{schema_version, mode}` | 报告开始 |
+| `error_added` | `{index, severity, fragment, type, reason, fix}` | 新增一条错误 |
+| `rewrite_ready` | `{id, text, note?}` | 某个改写变体完成 |
+| `done` | `{report, correction_id}` | 成功结束，已落库；`correction_id` 可为 null |
+| `error` | `{code, message}` | `CORRECTION_STREAM_TIMEOUT` / `CORRECTION_BUFFER_LIMIT` / `CORRECTION_STREAM_FAILED` |
+
+- 错误以事件形式返回，不再使用 HTTP 502/504；流中断时不写库
+- 响应头包含 `X-Accel-Buffering: no`，两跳 nginx 均需 `proxy_buffering off`
 
 ## 七、部署与运维
 
@@ -269,19 +283,21 @@ correction_reports（纠错报告表，DB 持久化）
 | `CORS_ORIGINS` | 允许的前端源（逗号分隔，本地开发用） | `http://localhost:5173` |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | LLM 服务地址、密钥、模型名 | 空（真实调用需配置） |
 | `LLM_MODE` | `""`=真实调用；`mock`=确定性 Mock（测试/演示） | `""` |
-| `LLM_TEMPERATURE` | 采样温度 | `0` |
-| `LLM_ENABLE_THINKING` | 是否开启模型思考模式 | `false` |
-| `CONTEXT_LIMIT` | LLM 上下文最近 N 条 | **40** |
+| `LLM_THINKING_PARAM` | 思考参数名（`chat_template_kwargs` / `enable_thinking` / `thinking`） | `chat_template_kwargs` |
+| `LLM_THINKING_ALWAYS_ON` | 仅思考模型（如 glm-5.3）必须固定开启 | `false` |
+| `COACH_MVP_ENABLED` | Coach 流式端点开关 | `false`（生产 `.env` 置 `true`） |
+| `CONTEXT_LIMIT` | 遗留配置，当前纠错链路未使用 | `40` |
 | `SESSION_TTL_DAYS` | 会话有效期（天） | 30 |
-| `CORRECTION_STYLE` | 纠错场景（casual/formal，当前固定 casual） | `casual` |
+| `CORRECTION_STYLE` | 遗留配置，当前未使用 | `casual` |
 | `SEED_USERNAME` / `SEED_PASSWORD` | MVP 内置种子账号（幂等创建） | `shawn` / `shawn!QAZ1qaz` |
+| `WEB_PORT` | 生产 compose：web 绑定的宿主回环端口 | `8080` |
 
 ### 7.3 日志与成本控制
 
 > 当前 MVP 实现状态：
 
 - **日志**：目前仅 FastAPI 默认访问日志 + uvicorn 日志，**尚未实现**结构化日志（请求 ID、耗时、token 用量）；属后期增强项
-- **成本控制（已实现）**：上下文触顶截断（`CONTEXT_LIMIT` 取最近 N 条）、错误分类契约化（`{code,message,details}`）减少重复生成
+- **成本控制（已实现）**：纠错按单条提交、不携带历史上下文；复盘仅在用户手动触发时调用 LLM 并缓存结果；错误分类契约化（`{code,message,details}`）减少重复生成
 - **限流（429）**：**未实现**，预留项
 
 ## 八、跨模块 Scenario 总览
@@ -290,10 +306,11 @@ correction_reports（纠错报告表，DB 持久化）
 
 | 场景 | 前置 | 触发 | 预期 | 关联 |
 |------|------|------|------|------|
-| 全链路：登录→纠错→追问 | 未登录 | 登录成功后提交英文再追问 | 各步正常，历史持久化 | AC-L-01 / AC-C-01 / AC-C-13 |
+| 全链路：登录→纠错→历史 | 未登录 | 登录后提交英文，刷新页面查看历史 | 各步正常，记录持久化并按天分组 | AC-L-01 / AC-C-01 |
 | 会话过期时提交纠错 | 会话已过期 | 提交英文 | 401 → **保留当前页面**，提示「会话已过期，请重新登录」，输入内容保留不丢失 | AC-L-08 / AC-C-08 |
 | token 失效后刷新页面 | 令牌失效 | 刷新页面 | 重定向登录页，重新登录后历史仍在 | AC-L-08 / AC-C-11 |
-| LLM 服务异常 | LLM 不可用 | 提交纠错 | 返回 5xx 或超时 120s，前端提示重试，消息保留 | AC-C-08 / PRD §4.8 |
+| LLM 服务异常 | LLM 不可用 | 提交纠错 | SSE `error` 事件，前端提示重试，输入保留且不落库 | AC-C-08 / PRD §4.8 |
+| 复盘缓存过期 | 当天已有复盘缓存 | 新增一条纠错后打开复盘页 | 展示缓存并提示「可能已过期」，不自动调用 LLM | 本文件 §4.3 |
 | 账号数据隔离 | 多账号（后期） | 不同账号访问 | 数据按账号隔离（本期单账号，模型已预留 user_id） | PRD §3.2 |
 
 ## 九、系统级验证（冒烟）
@@ -306,13 +323,16 @@ correction_reports（纠错报告表，DB 持久化）
 | S-02 | 数据库初始化 | 检查容器日志 | alembic 迁移成功，种子账号已创建 |
 | S-03 | 健康检查 | `GET /api/v1/health` | 200，返回 db 连接状态 |
 | S-04 | 静态资源 | 浏览器访问 `/` | 加载 SPA 登录页 |
-| S-05 | 反代连通 | 浏览器访问 `/api/v1/...` | nginx 正确反代到 api 服务 |
+| S-05 | 反代连通 | 浏览器访问 `/api/v1/health` | nginx 正确反代到 api 服务 |
+| S-06 | 流式链路 | 纠错页提交一句英文 | SSE 事件逐条到达，完成后记录出现在历史中 |
 
-> 验证顺序：S-01~S-05（系统就绪）→ 功能文档 API 验证 → 功能文档 UI 验证。纠错/追问等依赖纠错功能的验证项不在本总览中，见 `02-Correction.md`。
+> 验证顺序：S-01~S-06（系统就绪）→ 功能文档 API 验证 → 功能文档 UI 验证。纠错相关细节见 `02-Correction.md`。
 
 ---
 
 **变更记录**
+
+- V2.0 · 2026-12 · **与实现对齐**：删除 `session_conversations` / `messages` / `correction_reports` / 笔记模型，改为 `corrections` + 复盘三表；纠错改为 SSE 流式并新增事件契约（§6.3）；模块/请求链路/项目结构按当前代码重写；环境变量清单移除 `LLM_TEMPERATURE`、`LLM_ENABLE_THINKING`，补 `LLM_THINKING_*`、`COACH_MVP_ENABLED`、`WEB_PORT`；部署拓扑改为宿主 nginx + 回环端口
 
 - V1.2 · 2026-08 · **记笔记保存异步化**：§4.4 记笔记路由契约把 `POST /notes/save` 改为同步返回 `202 {accepted:true}` + 后台异步执行（BackgroundTasks + 独立 session，LLM 失败记日志静默丢弃；同步 02-Correction V0.6 / Correction PRD V2.9 / Overview V2.13）
 
