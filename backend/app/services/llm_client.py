@@ -448,6 +448,14 @@ def _coach_mock_response(last_user: str) -> str:
     )
 
 
+def get_optional_llm_client() -> LLMClient | None:
+    """可选增强用的客户端：未配置时返回 None，而不是让调用方 503。"""
+    try:
+        return get_llm_client()
+    except AppError:
+        return None
+
+
 def get_llm_client() -> LLMClient:
     settings = get_settings()
     if settings.LLM_MODE == "mock":

@@ -44,7 +44,37 @@ test('K-01 记录后进入详情，展示规则与错题例句', async ({ page }
   await expect(page.getByText(/错误记录\s*\d+\s*条/).first()).toBeVisible()
   await expect(page.locator('[data-testid="knowledge-instance"]').first()).toBeVisible()
 
+  // 直接打开 / 刷新详情仍可用
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '模拟知识点' })).toBeVisible()
+  await expect(page.locator('[data-testid="knowledge-instance"]').first()).toBeVisible()
+
+  // 若已有带 AI 示范的卡片，验证区块渲染（历史数据可能没有）
+  const token = await page.evaluate(() => localStorage.getItem('echo_token'))
+  const response = await page.request.get(
+    'http://localhost:8000/api/v1/knowledge-points?limit=100',
+    { headers: { Authorization: `Bearer ${token}` } },
+  )
+  const items = (await response.json()).items as Array<{
+    id: string
+    example: unknown
+  }>
+  const withExample = items.find((item) => item.example)
+  if (withExample) {
+    await page.goto(`/knowledge?id=${withExample.id}`)
+    await expect(page.getByText('AI 示范')).toBeVisible()
+  }
+
   await page.getByRole('button', { name: /返回列表/ }).click()
+  await expect(page).not.toHaveURL(/id=/)
+  await expect(page.getByRole('heading', { name: '知识库' })).toBeVisible()
+})
+
+test('K-03 浏览器返回键从详情回到列表', async ({ page }) => {
+  await page.goto('/knowledge')
+  await page.getByRole('button').filter({ hasText: '模拟知识点' }).first().click()
+  await expect(page).toHaveURL(/id=/)
+  await page.goBack()
   await expect(page).not.toHaveURL(/id=/)
   await expect(page.getByRole('heading', { name: '知识库' })).toBeVisible()
 })

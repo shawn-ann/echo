@@ -181,9 +181,13 @@ export default function KnowledgePage() {
               </div>
             )}
 
-            {pointLoading || !point ? (
+            {pointLoading ? (
               <p className="rounded-xl border border-[#dee2e6] bg-white p-8 text-center text-sm text-[#868e96]">
                 加载中…
+              </p>
+            ) : !point ? (
+              <p className="rounded-xl border border-[#dee2e6] bg-white p-8 text-center text-sm text-[#868e96]">
+                知识卡不存在或已删除
               </p>
             ) : (
               <>

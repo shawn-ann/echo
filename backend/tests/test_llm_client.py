@@ -131,3 +131,15 @@ async def test_real_llm_timeout_raises_timeout():
         assert False, "应抛异常"
     except LLMTimeoutError:
         pass
+
+
+def test_optional_client_none_when_unconfigured(monkeypatch):
+    from app.services import llm_client as module
+
+    class Settings:
+        LLM_MODE = ""
+        LLM_BASE_URL = ""
+        LLM_API_KEY = ""
+
+    monkeypatch.setattr(module, "get_settings", lambda: Settings())
+    assert module.get_optional_llm_client() is None

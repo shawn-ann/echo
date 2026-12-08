@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import uuid
@@ -16,6 +17,9 @@ from app.schemas.review import ReviewIssue, ReviewSummary
 from app.services.llm_client import LLMClient
 
 logger = logging.getLogger(__name__)
+
+# 示范句是可选增强，不能拖住记录写入
+EXAMPLE_TIMEOUT_SECONDS = 15
 
 
 def day_range(day: date, tz_name: str) -> tuple[datetime, datetime]:
@@ -258,6 +262,9 @@ async def apply_candidate(
         raise ValueError("知识点候选不存在")
     issue = summary.issues[index]
 
+    created_new = False
+    point_id: uuid.UUID | None = None
+
     if action == "ignore":
         issue.status = "ignored"
     elif action == "record":
@@ -275,7 +282,6 @@ async def apply_candidate(
                 title=issue.title,
                 rule=issue.rule,
                 error_type=issue.type,
-                example=await generate_example(llm, issue.title, issue.rule),
                 occurrence_count=0,
                 instance_count=0,
                 first_seen_at=now,
@@ -283,6 +289,7 @@ async def apply_candidate(
             )
             session.add(point)
             await session.flush()
+            created_new = True
         else:
             point.title = issue.title
             point.rule = issue.rule
@@ -348,13 +355,30 @@ async def apply_candidate(
         point.occurrence_count += len(new_ids)
         if inserted:
             point.last_seen_at = now
+        point_id = point.id
         issue.knowledge_point_id = point.id
         issue.status = "recorded"
     else:
         raise ValueError("不支持的操作")
 
     review.summary = summary.model_dump(mode="json")
+    # 先落记录：示范句是可选项，任何失败/超时都不影响已记录的卡片与实例
     await session.commit()
+
+    if created_new and llm is not None and point_id is not None:
+        try:
+            example = await asyncio.wait_for(
+                generate_example(llm, issue.title, issue.rule),
+                timeout=EXAMPLE_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            example = None
+        if example:
+            stored = await session.get(KnowledgePoint, point_id)
+            if stored is not None:
+                stored.example = example
+                await session.commit()
+
     await session.refresh(review)
     return review
 

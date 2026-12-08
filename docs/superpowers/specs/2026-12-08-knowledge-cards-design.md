@@ -143,7 +143,7 @@ upsert knowledge_points by (user_id, pattern_key)
 
 ### `GET /api/v1/knowledge-points/{id}/mistakes`
 
-点击「查看错误列表」时按需请求，倒序分页（`limit` 默认 20、`offset`）。实例字段：`source_text` / `fragment` / `fix` / `reason` / `correction_id` / `created_at`。
+进入详情时自动请求第一页（`limit` 默认 10、`offset`），倒序分页；底部「加载更多」续取。实例字段：`source_text` / `fragment` / `fix` / `reason` / `correction_id` / `created_at`。
 
 均需登录，且只能访问自己的卡片（404 而非 403）。
 

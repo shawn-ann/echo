@@ -12,7 +12,7 @@ from app.schemas.review import (
     DailyReviewResponse,
 )
 from app.services.auth_service import get_current_user
-from app.services.llm_client import LLMClient, get_llm_client
+from app.services.llm_client import LLMClient, get_llm_client, get_optional_llm_client
 from app.services.review_service import (
     apply_candidate,
     generate_daily_review,
@@ -76,7 +76,7 @@ async def update_candidate(
     payload: CandidateActionRequest,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
-    llm: LLMClient = Depends(get_llm_client),
+    llm: LLMClient | None = Depends(get_optional_llm_client),
 ):
     try:
         review = await apply_candidate(

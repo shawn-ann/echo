@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import distinct, func, select
@@ -154,3 +155,58 @@ async def test_example_failure_does_not_block_record():
         assert point is not None
         assert point.example is None
         assert updated.summary["issues"][0]["status"] == "recorded"
+
+
+class SlowExampleLLM:
+    async def complete(self, messages, **kwargs):
+        await asyncio.sleep(0.5)
+        return '{"text": "We visited the museum last weekend.", "note": "太慢"}'
+
+
+async def test_example_timeout_does_not_block_record(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.review_service.EXAMPLE_TIMEOUT_SECONDS", 0.05
+    )
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go to school.", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+        updated = await apply_candidate(
+            session, user_id, today, TZ, 0, "record", llm=SlowExampleLLM()
+        )
+        point = await get_card(session, user_id)
+        assert updated.summary["issues"][0]["status"] == "recorded"
+        assert point is not None
+        assert point.instance_count == 1
+        assert point.example is None
+
+
+async def test_record_via_api_without_llm_config(monkeypatch, client):
+    from app.services import llm_client as module
+
+    class Settings:
+        LLM_MODE = ""
+        LLM_BASE_URL = ""
+        LLM_API_KEY = ""
+
+    monkeypatch.setattr(module, "get_settings", lambda: Settings())
+
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go home.", datetime.now(timezone.utc))
+    async with async_session_factory() as session:
+        await generate_daily_review(session, user_id, today, TZ, FakeReviewLLM())
+
+    login = await client.post(
+        "/api/v1/auth/login", json={"username": "demo", "password": "demo1234"}
+    )
+    token = login.json()["token"]
+    response = await client.post(
+        "/api/v1/reviews/daily/candidate",
+        json={"date": today.isoformat(), "timezone": TZ, "index": 0, "action": "record"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+    assert response.json()["review"]["issues"][0]["status"] == "recorded"
