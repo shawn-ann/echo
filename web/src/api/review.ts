@@ -15,7 +15,7 @@ export interface ReviewIssue {
   count: number
   advice: string
   examples: ReviewExample[]
-  status: 'pending' | 'existing' | 'added' | 'mistakes' | 'ignored'
+  status: 'pending' | 'existing' | 'recorded' | 'ignored'
   knowledge_point_id: string | null
 }
 
@@ -57,7 +57,7 @@ export async function updateReviewCandidate(
   date: string,
   timezone: string,
   index: number,
-  action: 'knowledge' | 'mistakes' | 'ignore',
+  action: 'record' | 'ignore',
 ): Promise<DailyReviewResponse> {
   return http.post<DailyReviewResponse>('/reviews/daily/candidate', {
     date,

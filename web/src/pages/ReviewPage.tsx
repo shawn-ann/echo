@@ -107,7 +107,7 @@ export default function ReviewPage() {
     }
   }
 
-  async function act(index: number, action: 'knowledge' | 'mistakes' | 'ignore') {
+  async function act(index: number, action: 'record' | 'ignore') {
     const key = `${index}-${action}`
     setActing(key)
     setError(null)
@@ -374,31 +374,30 @@ function KnowledgeCard({
   expanded: boolean
   acting: string | null
   onToggle: () => void
-  onAct: (action: 'knowledge' | 'mistakes' | 'ignore') => void
+  onAct: (action: 'record' | 'ignore') => void
 }) {
   const examples = expanded ? issue.examples : issue.examples.slice(0, 2)
-  const added = issue.status === 'added'
+  const recorded = issue.status === 'recorded'
   const existing = issue.status === 'existing'
   const ignored = issue.status === 'ignored'
-  const mistakes = issue.status === 'mistakes'
 
   return (
     <div className="rounded-lg border border-[#dee2e6] p-3">
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm font-semibold text-[#212529]">{issue.title}</p>
-        {added ? (
+        {recorded ? (
           <span className="rounded-full bg-[#e6fcf5] px-2 py-0.5 text-xs text-[#0a7053]">
-            ✓ 已加入知识库
+            ✓ 已记录
           </span>
         ) : existing ? (
           <span className="rounded-full bg-[#f3f0ff] px-2 py-0.5 text-xs text-[#7048e8]">
-            已在知识库
+            已在知识库 · 记录以补充例句
           </span>
-        ) : (
+        ) : issue.status === 'pending' ? (
           <span className="rounded-full bg-[#e6fcf5] px-2 py-0.5 text-xs text-[#0a7053]">
             新知识点
           </span>
-        )}
+        ) : null}
       </div>
       <p className="mt-1 text-xs leading-5 text-[#495057]">{issue.rule}</p>
       <ul className="mt-2 space-y-1">
@@ -417,26 +416,16 @@ function KnowledgeCard({
         </button>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {!added && !existing && !ignored && (
+        {!recorded && !ignored && (
           <Button
-            onClick={() => onAct('knowledge')}
-            disabled={acting === `${index}-knowledge`}
+            onClick={() => onAct('record')}
+            disabled={acting === `${index}-record`}
             className="h-7 bg-[#0ca678] px-2.5 text-xs text-white hover:bg-[#12c493]"
           >
-            加入知识库
+            记录错误
           </Button>
         )}
-        {!ignored && !mistakes && (
-          <Button
-            variant="outline"
-            onClick={() => onAct('mistakes')}
-            disabled={acting === `${index}-mistakes`}
-            className="h-7 border-[#ced4da] bg-white px-2.5 text-xs text-[#495057] hover:bg-[#f1f3f5]"
-          >
-            {mistakes ? '已加入错题集' : '加入错题集'}
-          </Button>
-        )}
-        {!ignored && !added && !existing && (
+        {!ignored && !recorded && (
           <button
             type="button"
             onClick={() => onAct('ignore')}
@@ -447,7 +436,6 @@ function KnowledgeCard({
           </button>
         )}
         {ignored && <span className="text-xs text-[#868e96]">已忽略</span>}
-        {mistakes && <span className="text-xs text-[#0a7053]">已加入错题集</span>}
       </div>
     </div>
   )
