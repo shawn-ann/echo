@@ -45,9 +45,16 @@ echo "==> 重启服务"
 "${COMPOSE[@]}" ps
 
 echo "==> 检查 nginx 站点"
-echo "    容器已就绪；宿主 nginx 需转发到 127.0.0.1:${WEB_PORT:-8080}"
-echo "    首次切换：cp deploy/nginx/echo.conf /etc/nginx/conf.d/echo.conf"
-echo "              nginx -t && systemctl reload nginx"
+# WEB_PORT 在 .env 里，shell 不会自动加载，需要显式读取，避免提示错端口
+WEB_PORT_VALUE="$(sed -n 's/^WEB_PORT=//p' "$ROOT_DIR/.env" 2>/dev/null | tail -1)"
+WEB_PORT_VALUE="${WEB_PORT_VALUE:-8080}"
+echo "    容器已就绪；80/443 由宿主 nginx 接管（旧 Caddy 容器已随 --remove-orphans 移除）"
+echo "    站点需转发到 127.0.0.1:${WEB_PORT_VALUE}"
+if [ -f /etc/nginx/conf.d/echo.conf ]; then
+  echo "    站点配置已存在，跳过；改端口请编辑该文件后 nginx -t && systemctl reload nginx"
+else
+  echo "    首次配置：deploy/setup-nginx.sh <域名> <邮箱>"
+fi
 
 echo "==> 清理悬空镜像"
 docker image prune -f
