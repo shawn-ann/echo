@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
-  fetchCorrectionsRange,
+  fetchCorrectionsPage,
   normalizeStoredReport,
   type StoredCorrection,
 } from '@/api/correction'
@@ -357,17 +357,24 @@ export default function ReviewPage() {
   }
 
   const isWeek = period === 'week'
-  const periodLabel = isWeek ? '本周' : '本月'
+  const currentStart = currentPeriodStart(period)
+  const isCurrent = selectedStart === currentStart
+  const periodLabel = isCurrent
+    ? isWeek
+      ? '本周'
+      : '本月'
+    : isWeek
+      ? '该周'
+      : '该月'
   const periodTitle = isWeek
     ? `${formatLongDate(selectedStart)} – ${formatLongDate(periodEnd(period, selectedStart))}`
     : formatMonthTitle(selectedStart)
   const periodSubtitle = isWeek
     ? selectedStart.slice(0, 4) !== periodEnd(period, selectedStart).slice(0, 4)
-      ? '本周 · 周一至周日（跨年自然周）'
-      : '本周 · 周一至周日'
-    : '本月 · 自然月'
+      ? `${periodLabel} · 周一至周日（跨年自然周）`
+      : `${periodLabel} · 周一至周日`
+    : `${periodLabel} · 自然月`
 
-  const currentStart = currentPeriodStart(period)
   const nextStart = shiftPeriod(period, selectedStart, 1)
   const nextDisabled = nextStart > currentStart
 
@@ -673,7 +680,7 @@ export default function ReviewPage() {
                       <div>
                         {data.days.map((day) => (
                           <DayRecordRow
-                            key={`${data.period_start}-${day.date}`}
+                            key={`${data.period_start}-${day.date}-${data.generated_at ?? 'none'}-${day.correction_count}-${day.error_count}`}
                             date={day.date}
                             correctionCount={day.correction_count}
                             errorCount={day.error_count}
@@ -830,6 +837,7 @@ function CandidateCard({
   const recorded = isRecorded(issue)
   const ignored = isIgnored(issue)
   const busy = actingKey?.startsWith(`${issue.pattern_key}:`) ?? false
+  const locked = actingKey !== null && !busy
   const recordBusy = actingKey === `${issue.pattern_key}:record`
   const ignoreBusy = actingKey === `${issue.pattern_key}:ignore`
 
@@ -850,7 +858,11 @@ function CandidateCard({
   }
 
   return (
-    <div className="rounded-[10px] border border-[#dee2e6] p-3">
+    <div
+      className={`rounded-[10px] border border-[#dee2e6] p-3 transition-opacity ${
+        locked ? 'opacity-60' : ''
+      }`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="min-w-0 break-words text-[13px] font-semibold text-[#212529]">
           {issue.title}
@@ -889,7 +901,7 @@ function CandidateCard({
           <>
             <Button
               onClick={() => onAct('record')}
-              disabled={busy}
+              disabled={busy || locked}
               className="h-7 bg-[#0ca678] px-2.5 text-[11px] text-white hover:bg-[#12c493] disabled:bg-[#99f0d8]"
             >
               {recordBusy ? '记录中…' : '记录错误'}
@@ -897,7 +909,7 @@ function CandidateCard({
             <button
               type="button"
               onClick={() => onAct('ignore')}
-              disabled={busy}
+              disabled={busy || locked}
               className="text-xs text-[#868e96] hover:text-[#495057] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0ca678]/40"
             >
               {ignoreBusy ? '忽略中…' : '忽略'}
@@ -920,19 +932,26 @@ function DayRecordRow({
 }) {
   const [expanded, setExpanded] = useState(false)
   const [records, setRecords] = useState<StoredCorrection[] | null>(null)
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const requestRef = useRef(0)
 
   async function loadRecords() {
     const requestId = ++requestRef.current
     setLoading(true)
     setError(null)
+    setLoadMoreError(null)
     try {
       const { from, to } = dayBounds(date)
-      const items = await fetchCorrectionsRange(from, to, 100)
+      const page = await fetchCorrectionsPage(from, to, { limit: 100 })
       if (requestRef.current === requestId) {
-        setRecords(items)
+        setRecords(page.corrections)
+        setNextCursor(page.next_cursor)
+        setHasMore(page.has_more)
       }
     } catch (err) {
       if (requestRef.current === requestId) {
@@ -941,6 +960,41 @@ function DayRecordRow({
     } finally {
       if (requestRef.current === requestId) {
         setLoading(false)
+      }
+    }
+  }
+
+  async function loadMoreRecords() {
+    if (loading || loadingMore || !hasMore || !nextCursor) return
+    const requestId = requestRef.current
+    setLoadingMore(true)
+    setLoadMoreError(null)
+    try {
+      const { from, to } = dayBounds(date)
+      const page = await fetchCorrectionsPage(from, to, {
+        limit: 100,
+        before: nextCursor,
+      })
+      if (requestRef.current !== requestId) return
+      setRecords((prev) => {
+        const base = prev ?? []
+        const seen = new Set(base.map((item) => item.id))
+        return [
+          ...base,
+          ...page.corrections.filter((item) => !seen.has(item.id)),
+        ]
+      })
+      setNextCursor(page.next_cursor)
+      setHasMore(page.has_more)
+    } catch (err) {
+      if (requestRef.current === requestId) {
+        setLoadMoreError(
+          err instanceof Error ? err.message : '加载更多失败，请重试',
+        )
+      }
+    } finally {
+      if (requestRef.current === requestId) {
+        setLoadingMore(false)
       }
     }
   }
@@ -973,11 +1027,11 @@ function DayRecordRow({
       </button>
       {expanded && (
         <div className="border-t border-[#f1f3f5] py-2.5">
-          {loading ? (
+          {loading && records === null ? (
             <p className="py-3 text-center text-xs text-[#868e96]">
               加载中…
             </p>
-          ) : error ? (
+          ) : error && records === null ? (
             <div className="py-2 text-center text-xs text-[#c92a2a]">
               <p>{error}</p>
               <button
@@ -989,11 +1043,33 @@ function DayRecordRow({
               </button>
             </div>
           ) : records && records.length > 0 ? (
-            <div className="space-y-2.5">
-              {records.map((record) => (
-                <RecordCard key={record.id} record={record} />
-              ))}
-            </div>
+            <>
+              <p className="mb-2 text-right text-[11px] text-[#868e96]">
+                已加载 {records.length}/{correctionCount} 条
+              </p>
+              <div className="space-y-2.5">
+                {records.map((record) => (
+                  <RecordCard key={record.id} record={record} />
+                ))}
+              </div>
+              {loadMoreError && (
+                <p className="mt-2 text-center text-[11px] text-[#c92a2a]">
+                  {loadMoreError}
+                </p>
+              )}
+              {hasMore && (
+                <div className="mt-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreRecords()}
+                    disabled={loadingMore}
+                    className="rounded-lg border border-[#ced4da] bg-white px-2.5 py-1 text-[11px] font-medium text-[#343a40] hover:bg-[#f1f3f5] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0ca678]/40"
+                  >
+                    {loadingMore ? '加载中…' : '加载更多'}
+                  </button>
+                </div>
+              )}
+            </>
           ) : (
             <p className="py-2 text-center text-xs text-[#868e96]">
               当天没有纠错记录。
@@ -1045,19 +1121,17 @@ function HistoryRow({
         <span className="mt-0.5 block text-[10px] text-[#868e96]">
           {item.correction_count} 次 · {item.error_count} 错
         </span>
-        {item.candidate_total > 0 && (
-          <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[#868e96]">
-            <span className="whitespace-nowrap">
-              已沉淀 {item.sedimented}/{item.candidate_total}
-            </span>
-            <span className="block h-1 w-14 overflow-hidden rounded-full bg-[#f1f3f5]">
-              <span
-                className="block h-full rounded-full bg-[#0ca678]"
-                style={{ width: `${percent}%` }}
-              />
-            </span>
+        <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[#868e96]">
+          <span className="whitespace-nowrap">
+            已沉淀 {item.sedimented}/{item.candidate_total}
           </span>
-        )}
+          <span className="block h-1 w-14 overflow-hidden rounded-full bg-[#f1f3f5]">
+            <span
+              className="block h-full rounded-full bg-[#0ca678]"
+              style={{ width: `${percent}%` }}
+            />
+          </span>
+        </span>
       </span>
       <StatusBadge status={item.status} compact />
       <span className="shrink-0 text-[#adb5bd]" aria-hidden="true">

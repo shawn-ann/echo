@@ -750,3 +750,23 @@ async def test_generate_llm_error_mapping(client):
     assert invalid.status_code == 502
     assert invalid.json()["code"] == "LLM_INVALID_RESPONSE"
     assert await _count_rows(WeeklyReview, user_id) == 0
+
+
+async def test_history_excludes_future_periods_from_future_dated_corrections(client):
+    token = await _login(client)
+    user_id = await get_user_id()
+    await add_correction(
+        user_id,
+        "Future correction.",
+        datetime(2027, 2, 3, 2, 0, tzinfo=timezone.utc),
+    )
+    response = await client.get(
+        "/api/v1/reviews/periods/week/history",
+        params={"timezone": TZ, "today": "2027-01-05"},
+        headers=_headers(token),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["has_more"] is False
+    assert [item["period_start"] for item in body["items"]] == ["2027-01-04"]
+    assert body["items"][0]["status"] == "no_corrections"

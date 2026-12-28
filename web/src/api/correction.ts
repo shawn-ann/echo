@@ -192,18 +192,25 @@ export function normalizeStoredReport(report: StoredCorrection['report']): Corre
 }
 
 
+export async function fetchCorrectionsPage(
+  from: string,
+  to: string,
+  options: { limit?: number; before?: string | null } = {},
+): Promise<CorrectionsPage> {
+  const params = new URLSearchParams({
+    from,
+    to,
+    limit: String(options.limit ?? 100),
+  })
+  if (options.before) params.set('before', options.before)
+  return http.get<CorrectionsPage>(`/corrections?${params.toString()}`)
+}
+
 export async function fetchCorrectionsRange(
   from: string,
   to: string,
   limit = 100,
 ): Promise<StoredCorrection[]> {
-  const params = new URLSearchParams({
-    from,
-    to,
-    limit: String(limit),
-  })
-  const data = await http.get<{ corrections: StoredCorrection[] }>(
-    `/corrections?${params.toString()}`,
-  )
+  const data = await fetchCorrectionsPage(from, to, { limit })
   return data.corrections
 }

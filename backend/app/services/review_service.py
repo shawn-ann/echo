@@ -243,9 +243,11 @@ async def record_issue_to_knowledge(
     session: AsyncSession,
     user_id: uuid.UUID,
     issue: ReviewIssue,
-    llm: LLMClient | None = None,
-) -> KnowledgePoint:
-    """把候选问题沉淀为知识卡片与 mistake 实例（幂等）。"""
+) -> tuple[KnowledgePoint, bool]:
+    """把候选问题沉淀为知识卡片与 mistake 实例（幂等，不提交事务）。
+
+    返回 (point, created_new)；调用方负责在同一事务中更新复盘候选状态并提交。
+    """
     now = datetime.now(timezone.utc)
     point = await session.scalar(
         select(KnowledgePoint).where(
@@ -334,23 +336,39 @@ async def record_issue_to_knowledge(
     point.occurrence_count += len(new_ids)
     if inserted:
         point.last_seen_at = now
-    # 先落记录：示范句是可选项，任何失败/超时都不影响已记录的卡片与实例
-    await session.commit()
+    await session.flush()
+    return point, created_new
 
-    if created_new and llm is not None:
+
+async def maybe_generate_example(
+    session: AsyncSession,
+    point_id: uuid.UUID,
+    issue: ReviewIssue,
+    created_new: bool,
+    llm: LLMClient | None,
+) -> KnowledgePoint | None:
+    """在候选记录事务提交之后生成 AI 示范句；失败/超时不影响已提交记录。"""
+    point = await session.get(KnowledgePoint, point_id)
+    if not (created_new and llm is not None) or point is None:
+        return point
+    try:
+        example = await asyncio.wait_for(
+            generate_example(llm, issue.title, issue.rule),
+            timeout=EXAMPLE_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        example = None
+    if example:
         try:
-            example = await asyncio.wait_for(
-                generate_example(llm, issue.title, issue.rule),
-                timeout=EXAMPLE_TIMEOUT_SECONDS,
-            )
-        except Exception:
-            example = None
-        if example:
-            stored = await session.get(KnowledgePoint, point.id)
+            stored = await session.get(KnowledgePoint, point_id)
             if stored is not None:
                 stored.example = example
                 await session.commit()
                 point = stored
+        except Exception:
+            await session.rollback()
+            logger.exception("knowledge_example_commit_failed")
+            point = await session.get(KnowledgePoint, point_id)
     return point
 
 
@@ -363,31 +381,42 @@ async def apply_candidate(
     action: str,
     llm: LLMClient | None = None,
 ) -> DailyReview:
-    review = await session.scalar(
-        select(DailyReview).where(
-            DailyReview.user_id == user_id,
-            DailyReview.review_date == day,
-            DailyReview.timezone == tz_name,
+    try:
+        review = await session.scalar(
+            select(DailyReview).where(
+                DailyReview.user_id == user_id,
+                DailyReview.review_date == day,
+                DailyReview.timezone == tz_name,
+            )
         )
-    )
-    if review is None:
-        raise ValueError("复盘不存在")
-    summary = ReviewSummary.model_validate(review.summary)
-    if index >= len(summary.issues):
-        raise ValueError("知识点候选不存在")
-    issue = summary.issues[index]
+        if review is None:
+            raise ValueError("复盘不存在")
+        summary = ReviewSummary.model_validate(review.summary)
+        if index >= len(summary.issues):
+            raise ValueError("知识点候选不存在")
+        issue = summary.issues[index]
 
-    if action == "ignore":
-        issue.status = "ignored"
-    elif action == "record":
-        point = await record_issue_to_knowledge(session, user_id, issue, llm=llm)
-        issue.knowledge_point_id = point.id
-        issue.status = "recorded"
-    else:
-        raise ValueError("不支持的操作")
+        created_new = False
+        point_id: uuid.UUID | None = None
+        if action == "ignore":
+            issue.status = "ignored"
+        elif action == "record":
+            point, created_new = await record_issue_to_knowledge(
+                session, user_id, issue
+            )
+            point_id = point.id
+            issue.knowledge_point_id = point.id
+            issue.status = "recorded"
+        else:
+            raise ValueError("不支持的操作")
 
-    review.summary = summary.model_dump(mode="json")
-    await session.commit()
+        review.summary = summary.model_dump(mode="json")
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    if action == "record" and point_id is not None:
+        await maybe_generate_example(session, point_id, issue, created_new, llm)
     await session.refresh(review)
     return review
 

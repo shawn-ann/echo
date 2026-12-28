@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from app.db import async_session_factory
 from app.models.review import KnowledgePoint, Mistake, MonthlyReview, WeeklyReview
+from app.schemas.review import PeriodReviewSummary
 from app.services.period_review_service import (
     apply_period_candidate,
     generate_period_review,
@@ -301,3 +302,96 @@ async def test_unknown_action_and_missing_row_raise():
                 pattern_key="missing:key",
                 action="record",
             )
+
+
+class FailingExampleLLM:
+    def __init__(self):
+        self.calls = 0
+
+    async def complete(self, messages, **kwargs):
+        self.calls += 1
+        raise RuntimeError("example llm failed")
+
+
+async def test_period_candidate_summary_commit_failure_rolls_back_card_and_mistakes(
+    monkeypatch,
+):
+    user_id = await get_user_id()
+    await add_correction(
+        user_id,
+        "Yesterday I go to school.",
+        datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc),
+    )
+    async with async_session_factory() as session:
+        review, _c, _e, _d = await generate_period_review(
+            session, user_id, "week", WEEK_START, TZ, FakePeriodLLM()
+        )
+        before_summary = copy.deepcopy(review.summary)
+        before_generated_at = review.generated_at
+
+        def boom(self, *args, **kwargs):
+            raise RuntimeError("summary commit failure")
+
+        monkeypatch.setattr(PeriodReviewSummary, "model_dump", boom)
+        with pytest.raises(RuntimeError, match="summary commit failure"):
+            await apply_period_candidate(
+                session,
+                user_id,
+                "week",
+                WEEK_START,
+                TZ,
+                pattern_key="tense:past-time-base-verb",
+                action="record",
+            )
+
+        assert await get_card(session, user_id) is None
+        mistakes = (
+            await session.execute(
+                select(func.count(Mistake.id)).where(Mistake.user_id == user_id)
+            )
+        ).scalar()
+        assert mistakes == 0
+        row = await session.scalar(
+            select(WeeklyReview).where(
+                WeeklyReview.user_id == user_id,
+                WeeklyReview.week_start == WEEK_START,
+                WeeklyReview.timezone == TZ,
+            )
+        )
+        assert row is not None
+        await session.refresh(row)
+        assert row.summary == before_summary
+        assert row.generated_at == before_generated_at
+        assert row.summary["issues"][0]["review_action"] == "none"
+
+
+async def test_period_candidate_example_failure_still_records_atomically():
+    user_id = await get_user_id()
+    await add_correction(
+        user_id,
+        "Yesterday I go to school.",
+        datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc),
+    )
+    async with async_session_factory() as session:
+        await generate_period_review(
+            session, user_id, "week", WEEK_START, TZ, FakePeriodLLM()
+        )
+        llm = FailingExampleLLM()
+        updated = await apply_period_candidate(
+            session,
+            user_id,
+            "week",
+            WEEK_START,
+            TZ,
+            pattern_key="tense:past-time-base-verb",
+            action="record",
+            llm=llm,
+        )
+        point = await get_card(session, user_id)
+        assert point is not None
+        assert point.instance_count == 1
+        assert point.occurrence_count == 1
+        assert point.example is None
+        assert updated.summary["issues"][0]["review_action"] == "recorded"
+        assert updated.summary["issues"][0]["knowledge_exists"] is True
+        assert llm.calls == 1

@@ -60,7 +60,7 @@ def build_review_messages(review_date: str, corrections: list[dict]) -> list[dic
 PERIOD_REVIEW_SYSTEM_PROMPT = """TASK: PERIOD_REVIEW
 
 You summarize one learner's English corrections for the given period (a week or a month).
-You are given the period's corrections: each has the source text and its errors
+You are given the period's corrections: each has correction_id, the source text and its errors
 (severity, type, fragment, fix, reason). You do not see the rewrites.
 
 Group errors into distinct, transferable patterns. Mentions of the same rule
@@ -78,7 +78,7 @@ Output one JSON object only, no markdown, no extra text:
       "count": 3,
       "advice": "<一句中文练习建议>",
       "examples": [
-        {"source": "<exact source sentence>", "fragment": "<exact fragment>", "fix": "<exact fix>"}
+        {"source": "<exact source sentence>", "fragment": "<exact fragment>", "fix": "<exact fix>", "correction_id": "<exact correction_id from input>"}
       ]
     }
   ],
@@ -88,6 +88,8 @@ Output one JSON object only, no markdown, no extra text:
 Rules:
 - count is the number of corrections in the given period that contain this pattern, not the number of error rows.
 - examples must be copied exactly from the input, max 3, at most 2 per source sentence.
+- Each example must include the correction_id of the input correction it was copied from.
+- Duplicate sentences may exist with different correction_id values; echo the matching correction_id.
 - Do not invent errors, fragments, or examples.
 - Sort issues by count desc.
 - If there are no errors, use an empty issues array and a positive overview.
@@ -111,7 +113,7 @@ Output one JSON object only, no markdown, no extra text:
       "count": 3,
       "advice": "<一句中文练习建议>",
       "examples": [
-        {"source": "<exact source sentence>", "fragment": "<exact fragment>", "fix": "<exact fix>"}
+        {"source": "<exact source sentence>", "fragment": "<exact fragment>", "fix": "<exact fix>", "correction_id": "<exact correction_id from partial_summaries>"}
       ]
     }
   ],
@@ -121,6 +123,7 @@ Output one JSON object only, no markdown, no extra text:
 Rules:
 - Merge issues with the same pattern_key into a single issue and sum their counts.
 - Keep at most 3 examples per issue, copied exactly from partial_summaries.
+- Keep each example's correction_id copied exactly from partial_summaries.
 - Do not invent errors, fragments, or examples.
 - Sort issues by count desc.
 - Write all user-facing text in Chinese, plain text without markdown.

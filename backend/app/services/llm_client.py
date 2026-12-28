@@ -269,13 +269,15 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
                         "type": issue.get("type", "语法错误"),
                         "title": issue.get("title", "模拟知识点"),
                         "rule": issue.get("rule", "") or "模拟规则",
-                        "count": int(issue.get("count", 1) or 0),
+                        "count": max(1, int(issue.get("count", 1) or 0)),
                         "advice": issue.get("advice", "") or "建议复习这条规则",
                         "examples": list(issue.get("examples") or [])[:3],
                     }
                 else:
                     target = merged[key]
-                    target["count"] += int(issue.get("count", 1) or 0)
+                    target["count"] = max(
+                        1, target["count"] + int(issue.get("count", 1) or 0)
+                    )
                     for example in issue.get("examples") or []:
                         if len(target["examples"]) >= 3:
                             break
@@ -307,6 +309,13 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
                 if error_type in seen_types:
                     continue
                 seen_types.add(error_type)
+                example: dict[str, Any] = {
+                    "source": correction.get("source", ""),
+                    "fragment": error.get("fragment", ""),
+                    "fix": error.get("fix", ""),
+                }
+                if correction.get("correction_id"):
+                    example["correction_id"] = correction["correction_id"]
                 issues.append(
                     {
                         "pattern_key": f"mock:{error_type}",
@@ -315,13 +324,7 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
                         "rule": error.get("reason", "") or "模拟规则",
                         "count": 1,
                         "advice": "建议复习这条规则",
-                        "examples": [
-                            {
-                                "source": correction.get("source", ""),
-                                "fragment": error.get("fragment", ""),
-                                "fix": error.get("fix", ""),
-                            }
-                        ],
+                        "examples": [example],
                     }
                 )
                 if len(issues) >= 3:

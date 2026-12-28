@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ReviewExample(BaseModel):
@@ -10,6 +10,18 @@ class ReviewExample(BaseModel):
     fragment: str = ""
     fix: str = ""
     correction_id: uuid.UUID | None = None
+
+    @field_validator("correction_id", mode="before")
+    @classmethod
+    def _invalid_correction_id_to_none(cls, value):
+        if value in (None, ""):
+            return None
+        if isinstance(value, uuid.UUID):
+            return value
+        try:
+            return uuid.UUID(str(value))
+        except (ValueError, TypeError, AttributeError):
+            return None
 
 
 class ReviewIssue(BaseModel):

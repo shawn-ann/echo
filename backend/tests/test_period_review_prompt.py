@@ -17,6 +17,7 @@ def _parse_data(user_content: str) -> dict:
 def test_period_review_messages_and_mock():
     corrections = [
         {
+            "correction_id": "11111111-1111-1111-1111-111111111111",
             "source": "Yesterday I go to school.",
             "errors": [
                 {
@@ -84,6 +85,7 @@ def test_period_review_messages_and_mock():
         "source": "Yesterday I go to school.",
         "fragment": "go",
         "fix": "went",
+        "correction_id": "11111111-1111-1111-1111-111111111111",
     }
     assert result["suggestions"]
 
@@ -150,3 +152,43 @@ def test_period_merge_messages_and_mock():
     assert merged["count"] == 3
     assert len(merged["examples"]) == 3
     assert result["suggestions"] == ["练习过去式"]
+
+
+def test_period_merge_mock_never_emits_zero_count():
+    partial_summaries = [
+        {
+            "overview": "无问题。",
+            "issues": [
+                {
+                    "pattern_key": "mock:时态错误",
+                    "type": "时态错误",
+                    "title": "模拟知识点",
+                    "rule": "规则",
+                    "count": 0,
+                    "advice": "建议",
+                    "examples": [],
+                }
+            ],
+            "suggestions": [],
+        },
+        {
+            "overview": "无问题。",
+            "issues": [
+                {
+                    "pattern_key": "mock:时态错误",
+                    "type": "时态错误",
+                    "title": "模拟知识点",
+                    "rule": "规则",
+                    "count": 0,
+                    "advice": "建议",
+                    "examples": [],
+                }
+            ],
+            "suggestions": [],
+        },
+    ]
+    messages = build_period_merge_messages(
+        "week", date(2026, 12, 28), date(2027, 1, 3), partial_summaries
+    )
+    result = json.loads(_default_responder(messages))
+    assert result["issues"][0]["count"] == 1

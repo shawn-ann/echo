@@ -1,14 +1,16 @@
+import copy
 import json
 from datetime import date, datetime, timezone
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from app.db import async_session_factory
-from app.models.review import KnowledgePoint, MonthlyReview, WeeklyReview
+from app.models.review import KnowledgePoint, Mistake, MonthlyReview, WeeklyReview
 from app.services import period_review_service
 from app.services.period_review_service import (
     PeriodReviewInProgressError,
+    apply_period_candidate,
     generate_period_review,
     get_period_review,
     serialize_period_review,
@@ -340,7 +342,7 @@ async def test_regenerate_preserves_recorded_resets_ignored_and_keeps_knowledge_
         await session.commit()
         card_id = card.id
 
-        stored = dict(review.summary)
+        stored = copy.deepcopy(review.summary)
         for issue in stored["issues"]:
             if issue["pattern_key"] == "tense:go":
                 issue["review_action"] = "recorded"
@@ -584,3 +586,143 @@ async def test_generated_at_not_changed_by_get():
         row = await _weekly_row(session, user_id, date(2026, 12, 28))
         assert row is not None
         assert row.generated_at == generated_at
+
+
+async def test_repeated_source_examples_map_distinct_correction_ids_on_record():
+    user_id = await get_user_id()
+    first_id = await add_correction(
+        user_id,
+        "Yesterday I go home.",
+        datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc),
+    )
+    second_id = await add_correction(
+        user_id,
+        "Yesterday I go home.",
+        datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc),
+    )
+
+    def duplicate_examples(_messages):
+        return _summary(
+            [
+                {
+                    "pattern_key": "tense:past-time-base-verb",
+                    "type": "时态错误",
+                    "title": "过去时间要用过去式",
+                    "rule": "过去时间用过去式。",
+                    "count": 2,
+                    "advice": "复习过去式。",
+                    "examples": [
+                        {"source": "Yesterday I go home.", "fragment": "go", "fix": "goed"},
+                        {"source": "Yesterday I go home.", "fragment": "go", "fix": "goed"},
+                    ],
+                }
+            ]
+        )
+
+    async with async_session_factory() as session:
+        review, _c, _e, _d = await generate_period_review(
+            session,
+            user_id,
+            "week",
+            date(2026, 12, 28),
+            "Asia/Shanghai",
+            FakePeriodLLM(duplicate_examples),
+        )
+        summary = await serialize_period_review(review)
+        assert summary is not None
+        example_ids = [ex.correction_id for ex in summary.issues[0].examples]
+        assert example_ids == [first_id, second_id]
+        assert len(set(example_ids)) == 2
+
+        updated = await apply_period_candidate(
+            session,
+            user_id,
+            "week",
+            date(2026, 12, 28),
+            "Asia/Shanghai",
+            pattern_key="tense:past-time-base-verb",
+            action="record",
+        )
+        card = await session.scalar(
+            select(KnowledgePoint).where(
+                KnowledgePoint.user_id == user_id,
+                KnowledgePoint.pattern_key == "tense:past-time-base-verb",
+            )
+        )
+        assert card is not None
+        assert card.occurrence_count == 2
+        assert card.instance_count == 2
+        mistake_ids = set(
+            (
+                await session.execute(
+                    select(Mistake.correction_id).where(
+                        Mistake.knowledge_point_id == card.id
+                    )
+                )
+            ).scalars()
+        )
+        assert mistake_ids == {first_id, second_id}
+        assert updated.summary["issues"][0]["review_action"] == "recorded"
+
+
+async def test_period_prompt_carries_correction_id_and_validates_echo():
+    user_id = await get_user_id()
+    first_id = await add_correction(
+        user_id,
+        "Yesterday I go home.",
+        datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc),
+    )
+    second_id = await add_correction(
+        user_id,
+        "Yesterday I go home.",
+        datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc),
+    )
+
+    def echoed_examples(_messages):
+        return _summary(
+            [
+                {
+                    "pattern_key": "tense:past-time-base-verb",
+                    "type": "时态错误",
+                    "title": "过去时间要用过去式",
+                    "rule": "过去时间用过去式。",
+                    "count": 2,
+                    "advice": "复习过去式。",
+                    "examples": [
+                        {
+                            "source": "Yesterday I go home.",
+                            "fragment": "go",
+                            "fix": "goed",
+                            "correction_id": str(second_id),
+                        },
+                        {
+                            "source": "Yesterday I go home.",
+                            "fragment": "go",
+                            "fix": "goed",
+                            "correction_id": "not-a-uuid",
+                        },
+                    ],
+                }
+            ]
+        )
+
+    async with async_session_factory() as session:
+        llm = FakePeriodLLM(echoed_examples)
+        review, _c, _e, _d = await generate_period_review(
+            session,
+            user_id,
+            "week",
+            date(2026, 12, 28),
+            "Asia/Shanghai",
+            llm,
+        )
+        prompt_data = _data(llm.calls[0])
+        assert [item["correction_id"] for item in prompt_data["corrections"]] == [
+            str(first_id),
+            str(second_id),
+        ]
+        assert "correction_id" in llm.calls[0][0]["content"]
+        summary = await serialize_period_review(review)
+        assert summary is not None
+        example_ids = [ex.correction_id for ex in summary.issues[0].examples]
+        assert example_ids == [second_id, first_id]

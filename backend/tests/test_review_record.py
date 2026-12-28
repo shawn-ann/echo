@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import distinct, func, select
 
 from app.db import async_session_factory
-from app.models.review import Mistake
+from app.models.review import DailyReview, Mistake
+from app.schemas.review import ReviewSummary
 from app.services.review_service import apply_candidate, generate_daily_review
 from tests.review_helpers import (
     FakeReviewLLM,
@@ -210,3 +211,46 @@ async def test_record_via_api_without_llm_config(monkeypatch, client):
     )
     assert response.status_code == 200
     assert response.json()["review"]["issues"][0]["status"] == "recorded"
+
+
+async def test_daily_summary_commit_failure_rolls_back_card_and_mistakes(monkeypatch):
+    import pytest
+
+    user_id = await get_user_id()
+    today = datetime.now(timezone.utc).date()
+    await add_correction(user_id, "Yesterday I go to school.", datetime.now(timezone.utc))
+
+    async with async_session_factory() as session:
+        review, _c, _e = await generate_daily_review(
+            session, user_id, today, TZ, FakeReviewLLM()
+        )
+        before_summary = dict(review.summary)
+        before_updated_at = review.updated_at
+
+        def boom(self, *args, **kwargs):
+            raise RuntimeError("summary commit failure")
+
+        monkeypatch.setattr(ReviewSummary, "model_dump", boom)
+        with pytest.raises(RuntimeError, match="summary commit failure"):
+            await apply_candidate(session, user_id, today, TZ, 0, "record")
+
+        card = await get_card(session, user_id)
+        assert card is None
+        mistakes = (
+            await session.execute(
+                select(func.count(Mistake.id)).where(Mistake.user_id == user_id)
+            )
+        ).scalar()
+        assert mistakes == 0
+        row = await session.scalar(
+            select(DailyReview).where(
+                DailyReview.user_id == user_id,
+                DailyReview.review_date == today,
+                DailyReview.timezone == TZ,
+            )
+        )
+        assert row is not None
+        await session.refresh(row)
+        assert row.summary == before_summary
+        assert row.updated_at == before_updated_at
+        assert row.summary["issues"][0]["status"] == "pending"

@@ -2,12 +2,13 @@
 
 **产品**：地道英语纠错 · 智能笔记本
 **版本**：V2.1 | **状态**：草稿 | **日期**：2026年12月
-**对应 PRD**：`PRD/Overview.md`（总纲）、`PRD/pages/01-Login.md`、`PRD/pages/02-Correction.md`
+**对应 PRD**：`PRD/Overview.md`（总纲）、`PRD/pages/01-Login.md`、`PRD/pages/02-Correction.md`、`PRD/pages/03-Review.md`
 
 > 本文档为技术设计总纲，回答「系统如何搭建」，定义**顶层契约**（技术选型、项目结构、数据契约、接口约定、AI 接入契约、部署）。功能级详细设计（页面组件、业务流程、场景矩阵）见各功能设计文档：
 >
 > - `01-Login.md` —— 登录功能详细设计
 > - `02-Correction.md` —— 纠错功能详细设计
+> - `03-Review.md` —— 周/月复盘功能详细设计
 >
 > **契约约定**：本文件定义的内容为顶层契约，各功能文档**引用不重复**；契约变更需联动更新引用方并记录变更记录。
 
@@ -189,7 +190,9 @@ echo/
 - 统计快照字段：`correction_count`、`error_count`、`source_last_at`（周期内最后一条纠错时间）、`source_max_correction_id`（周期内最大纠错 ID）；任一与当前周期统计不一致即标记 `stale`，前端提示「重新生成」，仍不自动生成
 - `generated_at` **仅在成功生成时更新**；候选「记录/忽略」只改 `summary` JSON 中的候选状态，不改统计快照与 `generated_at`
 - 无纠错记录的周期调用生成返回 `400 REVIEW_EMPTY`，不写库不清空已有缓存
-- 并发保护：按 `(user_id, period, period_start, timezone)` 计算 key，使用 PostgreSQL 会话级 `pg_try_advisory_lock(hashtext(key))`；未抢到锁返回 `409 REVIEW_IN_PROGRESS`；生成过程在事务内，异常时整体 `rollback`（已有旧缓存不被破坏），`finally` 释放锁
+- 并发保护：按 `(user_id, period, period_start, timezone)` 计算 key，使用 PostgreSQL 会话级 `pg_try_advisory_lock(hashtext(key))`；未抢到锁返回 `409 REVIEW_IN_PROGRESS`；生成过程在事务内，异常时整体 `rollback`（已有旧缓存不被破坏）；释放锁放在 `finally` 且失败时 `invalidate` 连接避免会话级锁泄漏
+- 行锁串行化与合并：候选操作对周期复盘行 `SELECT ... FOR UPDATE` 并强制刷新最新摘要后提交；生成在 LLM 返回后再对同一行加锁并重读当前摘要，将生成窗口内发生的候选操作（`recorded` / 新产生的 `ignored`）合并保留到新摘要对应 `pattern_key`；生成开始前已有的 `ignored` 按重新生成规则重置为 `none`，`recorded` 继续继承
+- 候选事务边界：候选「记录」在单个事务中完成规则卡 upsert、错题实例写入与复盘 summary 候选状态提交（`record_issue_to_knowledge` 只 flush 不提交）；仅在提交成功后，若为新建规则卡且提供了 LLM，再单独生成示范句并提交，示范句失败/超时不影响已记录的候选
 - 候选状态机：`review_action` 为 `none | recorded | ignored`；对候选「记录」时按 `pattern_key` upsert 规则卡 + 追加错题实例（重复记录幂等、不产生新行），并置 `knowledge_exists = true`、`knowledge_point_id` 为对应卡片 ID；「忽略」仅置 `ignored`；`knowledge_exists` 表示该 `pattern_key` 已在 `knowledge_points` 中存在（生成时即计算）
 - 计数口径：`occurrence_count = COUNT(DISTINCT correction_id)`（有 N 条句子犯过），`instance_count = COUNT(*)`（N 条例句），只统计用户记录过的实例
 - 知识卡列表按 `last_seen_at DESC, id DESC` 排序；列表不返回实例，进入详情后自动加载实例第一页（10 条）
@@ -221,7 +224,7 @@ echo/
 ```
 
 - `pattern_key` 为稳定规则键，是候选操作与知识沉淀的定位键（不再用数组下标）；同一份 summary 内不允许重复 `pattern_key`（重复视为 LLM 返回非法）
-- `examples` 最多 3 条，生成后按 `(source_text, fragment, fix)` 回填 `correction_id`，匹配不到的示例被丢弃
+- `examples` 最多 3 条；周期输入携带 `correction_id` 并要求提示词为每条示例回传对应 `correction_id`，服务端校验该 ID 属于本周期且与示例 `(source, fragment, fix)` 匹配后采用，缺失/非法时按 `(source_text, fragment, fix)` 回退并依次映射到不同纠错 ID（重复同句不会都指向第一条纠错），匹配不到的示例被丢弃
 
 **周期复盘接口**
 
@@ -252,11 +255,12 @@ echo/
 
 **历史列表规则**
 
-- 周期序列从「当前周期」倒序到「最早一条纠错所在周期」；若用户没有任何纠错，只返回当前周期一条（`no_corrections`）；`offset/limit` 在该序列上分页
+- 周期序列始终从「当前周期」倒序到「最早一条纠错所在周期」；未来日期的纠错不会让列表出现未来周期；若用户没有任何纠错，只返回当前周期一条（`no_corrections`）；`offset/limit` 在该序列上分页
 - 每条 `PeriodHistoryItem` 字段：`period_start` / `period_end` / `status` / `correction_count` / `error_count` / `generated_at` / `sedimented` / `candidate_total`
 - `status` 判定优先级：`correction_count == 0` → `no_corrections`；无缓存 → `not_reviewed`；快照过期 → `stale`；否则 `reviewed`
-- `candidate_total = len(issues)`；`sedimented = issues 中 knowledge_exists == true 或 review_action == "recorded" 的数量`；前端进度百分比 = `round(sedimented / candidate_total * 100)`（`candidate_total == 0` 时不展示/记为 0）
+- `candidate_total = len(issues)`；`sedimented = issues 中 knowledge_exists == true 或 review_action == "recorded" 的数量`；前端进度百分比 = `round(sedimented / candidate_total * 100)`（`candidate_total == 0` 时显示 `已沉淀 0/0`，百分比记为 0）
 - 响应 `{items, has_more, next_offset}`，`has_more=false` 时 `next_offset=null`
+- 按天纠错记录使用 `GET /api/v1/corrections?from&to&limit&before`（`limit ≤ 100`）分页；前端按天折叠区首次展开加载第一页，显示「已加载 x/N 条」（`N` 取 `days[].correction_count`），有下一页时通过 `before=next_cursor` 提供「加载更多」，重新生成/数据变化后重置按天缓存
 
 **周期复盘 LLM 调用**
 
@@ -433,7 +437,7 @@ echo/
 
 **变更记录**
 
-- V2.1 · 2026-12 · **周/月复盘技术设计同步**：§4.1/§2.2/§2.3 补充 `weekly_reviews` / `monthly_reviews` 与周期复盘链路；§4.3 新增周期表字段与唯一约束、时间归一化与本地零点边界、快照过期规则（`source_last_at` / `source_max_correction_id`，`generated_at` 仅成功生成更新）、周期接口与错误码（`INVALID_PERIOD` / `REVIEW_EMPTY` / `REVIEW_IN_PROGRESS` / `REVIEW_CANDIDATE_INVALID`）、历史状态与进度口径、候选字段（`knowledge_exists` / `review_action` / 稳定 `pattern_key`）、LLM 任务与 60 条分块阈值/事务回滚/advisory lock；明确 `daily_reviews` 与日复盘接口遗留保留；§5.2 增加 409；§6.2 补充周期复盘提示词任务；迁移 `i0d1e2f3a4b5`
+- V2.1 · 2026-12 · **周/月复盘技术设计同步**：§4.1/§2.2/§2.3 补充 `weekly_reviews` / `monthly_reviews` 与周期复盘链路；§4.3 新增周期表字段与唯一约束、时间归一化与本地零点边界、快照过期规则（`source_last_at` / `source_max_correction_id`，`generated_at` 仅成功生成更新）、周期接口与错误码（`INVALID_PERIOD` / `REVIEW_EMPTY` / `REVIEW_IN_PROGRESS` / `REVIEW_CANDIDATE_INVALID`）、历史状态与进度口径、候选字段（`knowledge_exists` / `review_action` / 稳定 `pattern_key`）、LLM 任务与 60 条分块阈值/事务回滚/advisory lock；补充行锁串行化与生成期间候选合并、候选记录单事务边界（示范句提交后独立生成）、例句 `correction_id` 回传校验与重复句回退映射、按天纠错游标分页、历史列表排除未来周期；明确 `daily_reviews` 与日复盘接口遗留保留；§5.2 增加 409；§6.2 补充周期复盘提示词任务；迁移 `i0d1e2f3a4b5`
 
 - V2.0 · 2026-12 · **与实现对齐**：删除 `session_conversations` / `messages` / `correction_reports` / 笔记模型，改为 `corrections` + 复盘三表；纠错改为 SSE 流式并新增事件契约（§6.3）；模块/请求链路/项目结构按当前代码重写；环境变量清单移除 `LLM_TEMPERATURE`、`LLM_ENABLE_THINKING`，补 `LLM_THINKING_*`、`COACH_MVP_ENABLED`、`WEB_PORT`；部署拓扑改为宿主 nginx + 回环端口
 
