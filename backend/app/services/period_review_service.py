@@ -3,10 +3,11 @@
 import json
 import logging
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, text
+from pydantic import ValidationError
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.correction import Correction
@@ -17,6 +18,7 @@ from app.prompts.review_prompt import (
 )
 from app.schemas.review import (
     PeriodDayStat,
+    PeriodHistoryItem,
     PeriodReviewSummary,
     ReviewIssue,
 )
@@ -38,6 +40,10 @@ PERIOD_REVIEW_CHUNK_SIZE = 60
 
 class PeriodReviewInProgressError(Exception):
     """同一周期的复盘正在生成中。"""
+
+
+class PeriodReviewInvalidResponseError(ValueError):
+    """LLM 返回的周期复盘内容结构不合法。"""
 
 
 def _review_model(period: str):
@@ -147,10 +153,13 @@ def _parse_summary(raw: str) -> PeriodReviewSummary:
         text = text.strip("`").strip()
         if text.startswith("json"):
             text = text[4:].lstrip()
-    summary = PeriodReviewSummary.model_validate(json.loads(text))
+    try:
+        summary = PeriodReviewSummary.model_validate(json.loads(text))
+    except (json.JSONDecodeError, ValidationError) as exc:
+        raise PeriodReviewInvalidResponseError("复盘结果格式不合法") from exc
     keys = [issue.pattern_key for issue in summary.issues]
     if len(keys) != len(set(keys)):
-        raise ValueError("重复的 pattern_key")
+        raise PeriodReviewInvalidResponseError("重复的 pattern_key")
     return summary
 
 
@@ -419,3 +428,79 @@ async def serialize_period_review(
     if review is None:
         return None
     return PeriodReviewSummary.model_validate(review.summary)
+
+
+def _previous_period_start(period: str, start: date) -> date:
+    if period == PERIOD_WEEK:
+        return start - timedelta(days=7)
+    if period == PERIOD_MONTH:
+        if start.month == 1:
+            return date(start.year - 1, 12, 1)
+        return date(start.year, start.month - 1, 1)
+    raise ValueError(f"未知周期类型: {period}")
+
+
+async def get_period_history(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    period: str,
+    tz_name: str,
+    today: date,
+    limit: int = 10,
+    offset: int = 0,
+) -> tuple[list[PeriodHistoryItem], bool]:
+    """返回按周期倒序排列的历史复盘条目以及是否还有下一页。"""
+    tz = normalize_timezone(tz_name)
+    current_start = normalize_period_start(period, today)
+    earliest_utc = await session.scalar(
+        select(func.min(Correction.created_at)).where(Correction.user_id == user_id)
+    )
+
+    if earliest_utc is None:
+        starts = [current_start]
+    else:
+        earliest_local = earliest_utc.astimezone(ZoneInfo(tz)).date()
+        earliest_start = normalize_period_start(period, earliest_local)
+        top = max(current_start, earliest_start)
+        bottom = min(current_start, earliest_start)
+        starts = []
+        cursor = top
+        while cursor >= bottom:
+            starts.append(cursor)
+            cursor = _previous_period_start(period, cursor)
+
+    page = starts[offset : offset + limit]
+    has_more = len(starts) > offset + limit
+    items: list[PeriodHistoryItem] = []
+    for period_start in page:
+        review, count, error_count, stale, _days = await get_period_review(
+            session, user_id, period, period_start, tz
+        )
+        if count == 0:
+            status = "no_corrections"
+        elif review is None:
+            status = "not_reviewed"
+        elif stale:
+            status = "stale"
+        else:
+            status = "reviewed"
+        summary = await serialize_period_review(review)
+        issues = summary.issues if summary is not None else []
+        sedimented = sum(
+            1
+            for issue in issues
+            if issue.knowledge_exists or issue.review_action == "recorded"
+        )
+        items.append(
+            PeriodHistoryItem(
+                period_start=period_start,
+                period_end=period_end_date(period, period_start),
+                status=status,
+                correction_count=count,
+                error_count=error_count,
+                generated_at=review.generated_at if review is not None else None,
+                sedimented=sedimented,
+                candidate_total=len(issues),
+            )
+        )
+    return items, has_more
