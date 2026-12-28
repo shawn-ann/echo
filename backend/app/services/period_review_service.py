@@ -1,0 +1,366 @@
+"""周 / 月复盘生成、缓存与过期判定服务。"""
+
+import json
+import logging
+import uuid
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.correction import Correction
+from app.models.review import KnowledgePoint, MonthlyReview, WeeklyReview
+from app.prompts.review_prompt import (
+    build_period_merge_messages,
+    build_period_review_messages,
+)
+from app.schemas.review import PeriodDayStat, PeriodReviewSummary
+from app.services.llm_client import LLMClient
+from app.services.review_period import (
+    PERIOD_MONTH,
+    PERIOD_WEEK,
+    normalize_period_start,
+    normalize_timezone,
+    period_bounds,
+    period_end_date,
+)
+from app.services.review_service import _compact
+
+logger = logging.getLogger(__name__)
+
+PERIOD_REVIEW_CHUNK_SIZE = 60
+
+
+class PeriodReviewInProgressError(Exception):
+    """同一周期的复盘正在生成中。"""
+
+
+def _review_model(period: str):
+    if period == PERIOD_WEEK:
+        return WeeklyReview, "week_start"
+    if period == PERIOD_MONTH:
+        return MonthlyReview, "month_start"
+    raise ValueError(f"未知周期类型: {period}")
+
+
+async def _period_corrections(
+    session: AsyncSession, user_id: uuid.UUID, start: datetime, end: datetime
+) -> list[Correction]:
+    return list(
+        (
+            await session.execute(
+                select(Correction)
+                .where(
+                    Correction.user_id == user_id,
+                    Correction.created_at >= start,
+                    Correction.created_at < end,
+                )
+                .order_by(Correction.created_at.asc(), Correction.id.asc())
+            )
+        ).scalars()
+    )
+
+
+async def _period_stats(
+    session: AsyncSession, user_id: uuid.UUID, start: datetime, end: datetime
+) -> tuple[list[Correction], int, int, datetime | None, uuid.UUID | None]:
+    corrections = await _period_corrections(session, user_id, start, end)
+    error_count = sum(
+        len((correction.report or {}).get("errors") or []) for correction in corrections
+    )
+    last_at = corrections[-1].created_at if corrections else None
+    max_correction_id = max((correction.id for correction in corrections), default=None)
+    return corrections, len(corrections), error_count, last_at, max_correction_id
+
+
+def _day_stats(corrections: list[Correction], tz_name: str) -> list[PeriodDayStat]:
+    tz = ZoneInfo(tz_name)
+    buckets: dict[date, tuple[int, int]] = {}
+    for correction in corrections:
+        local_day = correction.created_at.astimezone(tz).date()
+        count, errors = buckets.get(local_day, (0, 0))
+        error_count = len((correction.report or {}).get("errors") or [])
+        buckets[local_day] = (count + 1, errors + error_count)
+    return [
+        PeriodDayStat(date=day, correction_count=count, error_count=errors)
+        for day, (count, errors) in sorted(buckets.items())
+    ]
+
+
+async def _get_review_row(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    period: str,
+    period_start: date,
+    tz_name: str,
+):
+    model, key_attr = _review_model(period)
+    return await session.scalar(
+        select(model).where(
+            model.user_id == user_id,
+            getattr(model, key_attr) == period_start,
+            model.timezone == tz_name,
+        )
+    )
+
+
+async def get_period_review(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    period: str,
+    period_start: date,
+    tz_name: str,
+) -> tuple[
+    WeeklyReview | MonthlyReview | None,
+    int,
+    int,
+    bool,
+    list[PeriodDayStat],
+]:
+    tz = normalize_timezone(tz_name)
+    normalized_start = normalize_period_start(period, period_start)
+    start, end = period_bounds(period, normalized_start, tz)
+    corrections, count, error_count, last_at, max_correction_id = await _period_stats(
+        session, user_id, start, end
+    )
+    review = await _get_review_row(session, user_id, period, normalized_start, tz)
+    stale = bool(
+        review is not None
+        and (
+            review.correction_count != count
+            or review.error_count != error_count
+            or review.source_last_at != last_at
+            or review.source_max_correction_id != max_correction_id
+        )
+    )
+    return review, count, error_count, stale, _day_stats(corrections, tz)
+
+
+def _parse_summary(raw: str) -> PeriodReviewSummary:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text.startswith("json"):
+            text = text[4:].lstrip()
+    summary = PeriodReviewSummary.model_validate(json.loads(text))
+    keys = [issue.pattern_key for issue in summary.issues]
+    if len(keys) != len(set(keys)):
+        raise ValueError("重复的 pattern_key")
+    return summary
+
+
+def _attach_period_correction_ids(
+    summary: PeriodReviewSummary, corrections: list[Correction]
+) -> PeriodReviewSummary:
+    lookup: dict[tuple[str, str, str], uuid.UUID] = {}
+    for correction in corrections:
+        for error in (correction.report or {}).get("errors") or []:
+            key = (
+                correction.source_text,
+                error.get("fragment", ""),
+                error.get("fix", ""),
+            )
+            lookup.setdefault(key, correction.id)
+
+    for issue in summary.issues:
+        examples = []
+        seen: set[tuple[str, str, str]] = set()
+        for example in issue.examples:
+            key = (example.source, example.fragment, example.fix)
+            if key in seen:
+                continue
+            correction_id = lookup.get(key)
+            if correction_id is None:
+                continue
+            seen.add(key)
+            example.correction_id = correction_id
+            examples.append(example)
+            if len(examples) >= 3:
+                break
+        issue.examples = examples
+    return summary
+
+
+def _chunk_corrections(
+    corrections: list[Correction], tz_name: str, chunk_size: int
+) -> list[list[Correction]]:
+    tz = ZoneInfo(tz_name)
+    by_day: dict[date, list[Correction]] = {}
+    for correction in corrections:
+        local_day = correction.created_at.astimezone(tz).date()
+        by_day.setdefault(local_day, []).append(correction)
+    size = max(1, chunk_size)
+    chunks: list[list[Correction]] = []
+    for day in sorted(by_day):
+        items = by_day[day]
+        for index in range(0, len(items), size):
+            chunks.append(items[index : index + size])
+    return chunks
+
+
+async def _build_summary(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    period: str,
+    period_start: date,
+    tz_name: str,
+    corrections: list[Correction],
+    llm: LLMClient,
+) -> PeriodReviewSummary:
+    period_end = period_end_date(period, period_start)
+    if len(corrections) <= PERIOD_REVIEW_CHUNK_SIZE:
+        raw = await llm.complete(
+            build_period_review_messages(
+                period, period_start, period_end, _compact(corrections)
+            ),
+            thinking=False,
+            json_mode=True,
+            reasoning_effort="low",
+        )
+        return _parse_summary(raw)
+
+    partials: list[dict] = []
+    for chunk in _chunk_corrections(corrections, tz_name, PERIOD_REVIEW_CHUNK_SIZE):
+        raw = await llm.complete(
+            build_period_review_messages(
+                period, period_start, period_end, _compact(chunk)
+            ),
+            thinking=False,
+            json_mode=True,
+            reasoning_effort="low",
+        )
+        partials.append(_parse_summary(raw).model_dump(mode="json"))
+    raw = await llm.complete(
+        build_period_merge_messages(period, period_start, period_end, partials),
+        thinking=False,
+        json_mode=True,
+        reasoning_effort="low",
+    )
+    return _parse_summary(raw)
+
+
+async def generate_period_review(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    period: str,
+    period_start: date,
+    tz_name: str,
+    llm: LLMClient,
+) -> tuple[WeeklyReview | MonthlyReview, int, int, list[PeriodDayStat]]:
+    tz = normalize_timezone(tz_name)
+    normalized_start = normalize_period_start(period, period_start)
+    start, end = period_bounds(period, normalized_start, tz)
+    corrections, count, error_count, last_at, max_correction_id = await _period_stats(
+        session, user_id, start, end
+    )
+    if not corrections:
+        raise ValueError("该周期没有纠错记录")
+
+    lock_key = f"{user_id}:{period}:{normalized_start.isoformat()}:{tz}"
+    async with session.bind.connect() as lock_conn:
+        acquired = bool(
+            (
+                await lock_conn.execute(
+                    text("SELECT pg_try_advisory_lock(hashtext(:key))"),
+                    {"key": lock_key},
+                )
+            ).scalar()
+        )
+        if not acquired:
+            raise PeriodReviewInProgressError("该周期复盘正在生成中")
+        # advisory lock 是会话级的：提交释放事务但保持连接，锁仍在同一连接上
+        await lock_conn.commit()
+
+        try:
+            summary = await _build_summary(
+                session,
+                user_id,
+                period,
+                normalized_start,
+                tz,
+                corrections,
+                llm,
+            )
+            summary = _attach_period_correction_ids(summary, corrections)
+
+            existing = await _get_review_row(
+                session, user_id, period, normalized_start, tz
+            )
+            recorded_keys: set[str] = set()
+            if existing is not None:
+                old = existing.summary or {}
+                for item in old.get("issues") or []:
+                    if (
+                        isinstance(item, dict)
+                        and item.get("review_action") == "recorded"
+                        and item.get("pattern_key")
+                    ):
+                        recorded_keys.add(str(item["pattern_key"]))
+
+            keys = [issue.pattern_key for issue in summary.issues]
+            points: dict[str, KnowledgePoint] = {}
+            if keys:
+                rows = (
+                    await session.execute(
+                        select(KnowledgePoint).where(
+                            KnowledgePoint.user_id == user_id,
+                            KnowledgePoint.pattern_key.in_(keys),
+                        )
+                    )
+                ).scalars()
+                points = {row.pattern_key: row for row in rows}
+
+            for issue in summary.issues:
+                point = points.get(issue.pattern_key)
+                issue.knowledge_exists = point is not None
+                issue.knowledge_point_id = point.id if point is not None else None
+                issue.review_action = (
+                    "recorded" if issue.pattern_key in recorded_keys else "none"
+                )
+
+            now = datetime.now(timezone.utc)
+            summary_data = summary.model_dump(mode="json")
+            if existing is None:
+                model, key_attr = _review_model(period)
+                review = model(
+                    user_id=user_id,
+                    timezone=tz,
+                    summary=summary_data,
+                    generated_at=now,
+                )
+                setattr(review, key_attr, normalized_start)
+                session.add(review)
+            else:
+                review = existing
+                review.summary = summary_data
+            review.correction_count = count
+            review.error_count = error_count
+            review.source_last_at = last_at
+            review.source_max_correction_id = max_correction_id
+            review.model = None
+            review.generated_at = now
+            await session.commit()
+            await session.refresh(review)
+            result = (review, count, error_count, _day_stats(corrections, tz))
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            try:
+                await lock_conn.execute(
+                    text("SELECT pg_advisory_unlock(hashtext(:key))"),
+                    {"key": lock_key},
+                )
+                await lock_conn.commit()
+            except Exception:
+                logger.exception("period_review_unlock_failed")
+    return result
+
+
+async def serialize_period_review(
+    review: WeeklyReview | MonthlyReview | None,
+) -> PeriodReviewSummary | None:
+    if review is None:
+        return None
+    return PeriodReviewSummary.model_validate(review.summary)
