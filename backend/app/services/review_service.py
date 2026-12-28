@@ -239,6 +239,121 @@ async def _reason_map(
     return reasons
 
 
+async def record_issue_to_knowledge(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    issue: ReviewIssue,
+    llm: LLMClient | None = None,
+) -> KnowledgePoint:
+    """把候选问题沉淀为知识卡片与 mistake 实例（幂等）。"""
+    now = datetime.now(timezone.utc)
+    point = await session.scalar(
+        select(KnowledgePoint).where(
+            KnowledgePoint.user_id == user_id,
+            KnowledgePoint.pattern_key == issue.pattern_key,
+        )
+    )
+    created_new = False
+    if point is None:
+        point = KnowledgePoint(
+            user_id=user_id,
+            pattern_key=issue.pattern_key,
+            title=issue.title,
+            rule=issue.rule,
+            error_type=issue.type,
+            occurrence_count=0,
+            instance_count=0,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        session.add(point)
+        await session.flush()
+        created_new = True
+    else:
+        point.title = issue.title
+        point.rule = issue.rule
+
+    existing_ids = set(
+        (
+            await session.execute(
+                select(Mistake.correction_id).where(
+                    Mistake.knowledge_point_id == point.id
+                )
+            )
+        ).scalars()
+    )
+    reasons = await _reason_map(
+        session,
+        [example.correction_id for example in issue.examples if example.correction_id],
+    )
+
+    inserted = 0
+    new_ids: set[uuid.UUID] = set()
+    for example in issue.examples:
+        # NULL 与普通值走不同的部分唯一索引，冲突目标必须分别指定
+        if example.correction_id is None:
+            conflict_target = {
+                "index_elements": ["knowledge_point_id", "fragment"],
+                "index_where": text("correction_id IS NULL"),
+            }
+        else:
+            conflict_target = {
+                "index_elements": [
+                    "knowledge_point_id",
+                    "correction_id",
+                    "fragment",
+                ],
+                "index_where": text("correction_id IS NOT NULL"),
+            }
+        stmt = (
+            pg_insert(Mistake)
+            .values(
+                user_id=user_id,
+                knowledge_point_id=point.id,
+                correction_id=example.correction_id,
+                error_type=issue.type,
+                source_text=example.source,
+                fragment=example.fragment,
+                fix=example.fix,
+                reason=reasons.get(
+                    (example.correction_id, example.fragment), ""
+                )
+                if example.correction_id
+                else "",
+                created_at=now,
+            )
+            .on_conflict_do_nothing(**conflict_target)
+            .returning(Mistake.id)
+        )
+        if (await session.execute(stmt)).scalar() is not None:
+            inserted += 1
+            if example.correction_id and example.correction_id not in existing_ids:
+                new_ids.add(example.correction_id)
+
+    point.instance_count += inserted
+    point.occurrence_count += len(new_ids)
+    if inserted:
+        point.last_seen_at = now
+    # 先落记录：示范句是可选项，任何失败/超时都不影响已记录的卡片与实例
+    await session.commit()
+
+    if created_new and llm is not None:
+        try:
+            example = await asyncio.wait_for(
+                generate_example(llm, issue.title, issue.rule),
+                timeout=EXAMPLE_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            example = None
+        if example:
+            stored = await session.get(KnowledgePoint, point.id)
+            if stored is not None:
+                stored.example = example
+                await session.commit()
+                point = stored
+    return point
+
+
 async def apply_candidate(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -262,123 +377,17 @@ async def apply_candidate(
         raise ValueError("知识点候选不存在")
     issue = summary.issues[index]
 
-    created_new = False
-    point_id: uuid.UUID | None = None
-
     if action == "ignore":
         issue.status = "ignored"
     elif action == "record":
-        now = datetime.now(timezone.utc)
-        point = await session.scalar(
-            select(KnowledgePoint).where(
-                KnowledgePoint.user_id == user_id,
-                KnowledgePoint.pattern_key == issue.pattern_key,
-            )
-        )
-        if point is None:
-            point = KnowledgePoint(
-                user_id=user_id,
-                pattern_key=issue.pattern_key,
-                title=issue.title,
-                rule=issue.rule,
-                error_type=issue.type,
-                occurrence_count=0,
-                instance_count=0,
-                first_seen_at=now,
-                last_seen_at=now,
-            )
-            session.add(point)
-            await session.flush()
-            created_new = True
-        else:
-            point.title = issue.title
-            point.rule = issue.rule
-
-        existing_ids = set(
-            (
-                await session.execute(
-                    select(Mistake.correction_id).where(
-                        Mistake.knowledge_point_id == point.id
-                    )
-                )
-            ).scalars()
-        )
-        reasons = await _reason_map(
-            session,
-            [example.correction_id for example in issue.examples if example.correction_id],
-        )
-
-        inserted = 0
-        new_ids: set[uuid.UUID] = set()
-        for example in issue.examples:
-            # NULL 与普通值走不同的部分唯一索引，冲突目标必须分别指定
-            if example.correction_id is None:
-                conflict_target = {
-                    "index_elements": ["knowledge_point_id", "fragment"],
-                    "index_where": text("correction_id IS NULL"),
-                }
-            else:
-                conflict_target = {
-                    "index_elements": [
-                        "knowledge_point_id",
-                        "correction_id",
-                        "fragment",
-                    ],
-                    "index_where": text("correction_id IS NOT NULL"),
-                }
-            stmt = (
-                pg_insert(Mistake)
-                .values(
-                    user_id=user_id,
-                    knowledge_point_id=point.id,
-                    correction_id=example.correction_id,
-                    error_type=issue.type,
-                    source_text=example.source,
-                    fragment=example.fragment,
-                    fix=example.fix,
-                    reason=reasons.get(
-                        (example.correction_id, example.fragment), ""
-                    )
-                    if example.correction_id
-                    else "",
-                    created_at=now,
-                )
-                .on_conflict_do_nothing(**conflict_target)
-                .returning(Mistake.id)
-            )
-            if (await session.execute(stmt)).scalar() is not None:
-                inserted += 1
-                if example.correction_id and example.correction_id not in existing_ids:
-                    new_ids.add(example.correction_id)
-
-        point.instance_count += inserted
-        point.occurrence_count += len(new_ids)
-        if inserted:
-            point.last_seen_at = now
-        point_id = point.id
+        point = await record_issue_to_knowledge(session, user_id, issue, llm=llm)
         issue.knowledge_point_id = point.id
         issue.status = "recorded"
     else:
         raise ValueError("不支持的操作")
 
     review.summary = summary.model_dump(mode="json")
-    # 先落记录：示范句是可选项，任何失败/超时都不影响已记录的卡片与实例
     await session.commit()
-
-    if created_new and llm is not None and point_id is not None:
-        try:
-            example = await asyncio.wait_for(
-                generate_example(llm, issue.title, issue.rule),
-                timeout=EXAMPLE_TIMEOUT_SECONDS,
-            )
-        except Exception:
-            example = None
-        if example:
-            stored = await session.get(KnowledgePoint, point_id)
-            if stored is not None:
-                stored.example = example
-                await session.commit()
-
     await session.refresh(review)
     return review
 

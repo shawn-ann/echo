@@ -15,7 +15,11 @@ from app.prompts.review_prompt import (
     build_period_merge_messages,
     build_period_review_messages,
 )
-from app.schemas.review import PeriodDayStat, PeriodReviewSummary
+from app.schemas.review import (
+    PeriodDayStat,
+    PeriodReviewSummary,
+    ReviewIssue,
+)
 from app.services.llm_client import LLMClient
 from app.services.review_period import (
     PERIOD_MONTH,
@@ -25,7 +29,7 @@ from app.services.review_period import (
     period_bounds,
     period_end_date,
 )
-from app.services.review_service import _compact
+from app.services.review_service import _compact, record_issue_to_knowledge
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +360,57 @@ async def generate_period_review(
             except Exception:
                 logger.exception("period_review_unlock_failed")
     return result
+
+
+async def apply_period_candidate(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    period: str,
+    period_start: date,
+    tz_name: str,
+    pattern_key: str,
+    action: str,
+    llm: LLMClient | None = None,
+) -> WeeklyReview | MonthlyReview:
+    """对周期复盘候选执行记录/忽略；只改 summary JSON，不动生成时间与统计快照。"""
+    try:
+        tz = normalize_timezone(tz_name)
+        normalized_start = normalize_period_start(period, period_start)
+        review = await _get_review_row(
+            session, user_id, period, normalized_start, tz
+        )
+        if review is None:
+            raise ValueError("复盘不存在")
+        summary = PeriodReviewSummary.model_validate(review.summary)
+        issue = next(
+            (item for item in summary.issues if item.pattern_key == pattern_key),
+            None,
+        )
+        if issue is None:
+            raise ValueError("知识点候选不存在")
+
+        if action == "ignore":
+            issue.review_action = "ignored"
+        elif action == "record":
+            point = await record_issue_to_knowledge(
+                session,
+                user_id,
+                ReviewIssue.model_validate(issue.model_dump()),
+                llm=llm,
+            )
+            issue.knowledge_exists = True
+            issue.knowledge_point_id = point.id
+            issue.review_action = "recorded"
+        else:
+            raise ValueError("不支持的操作")
+
+        review.summary = summary.model_dump(mode="json")
+        await session.commit()
+        await session.refresh(review)
+        return review
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def serialize_period_review(
