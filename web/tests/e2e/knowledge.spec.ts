@@ -18,19 +18,26 @@ async function submitUniqueSentence(page: Parameters<typeof login>[0]) {
 
 async function ensureReview(page: Parameters<typeof login>[0]) {
   await page.goto('/review')
-  const trigger = page
-    .getByRole('button', { name: /生成今日复盘|重新生成/ })
-    .first()
-  await expect(trigger).toBeVisible()
-  await trigger.click()
-  await expect(page.getByText('今日总结')).toBeVisible()
+  const generate = page.getByRole('button', { name: '生成本周复盘' })
+  const regenerate = page.getByRole('button', { name: '重新生成' }).first()
+  await expect(generate.or(regenerate)).toBeVisible()
+  if (await generate.isVisible()) {
+    await generate.click()
+  } else {
+    page.once('dialog', (dialog) => dialog.accept())
+    await regenerate.click()
+  }
+  await expect(page.getByRole('heading', { name: '本周复盘' })).toBeVisible()
 }
 
 test('K-01 记录后进入详情，展示规则与错题例句', async ({ page }) => {
   await submitUniqueSentence(page)
   await ensureReview(page)
 
-  await page.getByRole('button', { name: '记录错误' }).first().click()
+  const recordButton = page.getByRole('button', { name: '记录错误' }).first()
+  if (await recordButton.isVisible()) {
+    await recordButton.click()
+  }
   await expect(page.getByText('✓ 已记录').first()).toBeVisible()
 
   await page.goto('/knowledge')
@@ -82,7 +89,10 @@ test('K-03 浏览器返回键从详情回到列表', async ({ page }) => {
 test('K-02 重复记录同一句不增加错误记录数', async ({ page }) => {
   await submitUniqueSentence(page)
   await ensureReview(page)
-  await page.getByRole('button', { name: '记录错误' }).first().click()
+  const recordButton = page.getByRole('button', { name: '记录错误' }).first()
+  if (await recordButton.isVisible()) {
+    await recordButton.click()
+  }
   await expect(page.getByText('✓ 已记录').first()).toBeVisible()
 
   await page.goto('/knowledge')
@@ -93,11 +103,35 @@ test('K-02 重复记录同一句不增加错误记录数', async ({ page }) => {
     .innerText()
   const beforeCount = Number(before.match(/错误记录\s*(\d+)\s*条/)?.[1] ?? '0')
 
-  await ensureReview(page)
-  await page.getByRole('button', { name: '记录错误' }).first().click()
-  await expect(page.getByText('✓ 已记录').first()).toBeVisible()
+  // 周期复盘记录后会保留“已记录”状态，重复记录通过同一候选接口验证幂等。
+  const token = await page.evaluate(() => localStorage.getItem('echo_token'))
+  const timezone = await page.evaluate(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+  )
+  const headers = { Authorization: `Bearer ${token}` }
+  const historyResponse = await page.request.get(
+    `http://localhost:8000/api/v1/reviews/periods/week/history?limit=1&timezone=${encodeURIComponent(timezone)}`,
+    { headers },
+  )
+  expect(historyResponse.ok()).toBeTruthy()
+  const history = (await historyResponse.json()) as {
+    items: Array<{ period_start: string }>
+  }
+  const duplicateResponse = await page.request.post(
+    'http://localhost:8000/api/v1/reviews/periods/week/candidate',
+    {
+      headers,
+      data: {
+        period_start: history.items[0].period_start,
+        timezone,
+        pattern_key: 'mock:时态错误',
+        action: 'record',
+      },
+    },
+  )
+  expect(duplicateResponse.ok()).toBeTruthy()
 
-  await page.goto('/knowledge')
+  await page.reload()
   const after = await page
     .getByRole('button')
     .filter({ hasText: '模拟知识点' })

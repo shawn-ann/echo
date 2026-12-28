@@ -459,7 +459,10 @@ export default function ReviewPage() {
                   ‹
                 </button>
                 <div className="min-w-0">
-                  <div className="text-[17px] font-semibold tracking-tight text-[#212529] sm:text-[22px]">
+                  <div
+                    data-testid="period-title"
+                    className="text-[17px] font-semibold tracking-tight text-[#212529] sm:text-[22px]"
+                  >
                     {periodTitle}
                   </div>
                   <div className="mt-0.5 text-xs text-[#868e96]">
@@ -513,7 +516,10 @@ export default function ReviewPage() {
                 )
               ) : (
                 <>
-                  <div className="mb-3.5 flex flex-wrap items-center gap-2">
+                  <div
+                    data-testid="period-status"
+                    className="mb-3.5 flex flex-wrap items-center gap-2"
+                  >
                     {status && <StatusBadge status={status} />}
                     {data.generated_at && (
                       <span className="text-xs text-[#868e96]">
