@@ -1,7 +1,7 @@
 # 整体架构设计文档（00-Architecture）
 
 **产品**：地道英语纠错 · 智能笔记本
-**版本**：V2.0 | **状态**：草稿 | **日期**：2026年12月
+**版本**：V2.1 | **状态**：草稿 | **日期**：2026年12月
 **对应 PRD**：`PRD/Overview.md`（总纲）、`PRD/pages/01-Login.md`、`PRD/pages/02-Correction.md`
 
 > 本文档为技术设计总纲，回答「系统如何搭建」，定义**顶层契约**（技术选型、项目结构、数据契约、接口约定、AI 接入契约、部署）。功能级详细设计（页面组件、业务流程、场景矩阵）见各功能设计文档：
@@ -57,8 +57,8 @@
 | 模块 | 位置 | 职责 |
 |------|------|------|
 | `web` 前端 | `web/` | 登录页、单条纠错页（`/correction/stream`）、Coach 页（`/coach`）、复盘页（`/review`）；侧边栏导航 + 退出；SSE 增量渲染 |
-| `api` 后端 | `backend/` | 认证、单条纠错流式输出与入库、纠错历史分页、每日复盘与知识点/错题沉淀、Coach 流式端点 |
-| `db` 数据库 | PostgreSQL | `users` / `sessions` / `corrections` / `daily_reviews` / `knowledge_points` / `mistakes` |
+| `api` 后端 | `backend/` | 认证、单条纠错流式输出与入库、纠错历史分页、周/月复盘与知识点/错题沉淀（遗留日复盘接口保留）、Coach 流式端点 |
+| `db` 数据库 | PostgreSQL | `users` / `sessions` / `corrections` / `daily_reviews`（遗留）/ `weekly_reviews` / `monthly_reviews` / `knowledge_points` / `mistakes` |
 | `llm` 外部服务 | OpenAI 兼容 | 纠错报告、Coach 问答、复盘总结与知识点归类 |
 
 ### 2.3 请求链路
@@ -69,7 +69,7 @@
 
 **历史**：`GET /api/v1/corrections?limit=10&before=<cursor>`（keyset 分页，可选 `from` / `to`）→ 返回倒序记录 + `next_cursor` / `has_more`
 
-**复盘**：`GET /api/v1/reviews/daily?date&timezone` 读取当天统计与缓存；无缓存或已过期时由用户手动触发 `POST /api/v1/reviews/daily/generate` → LLM 生成汇总 → 写入 `daily_reviews`；候选操作走 `POST /api/v1/reviews/daily/candidate`
+**复盘**：`GET /api/v1/reviews/periods/{week|month}?period_start&timezone` 读取周期统计与缓存（含每天统计与 `stale`）；无缓存或已过期时由用户手动触发 `POST /api/v1/reviews/periods/{week|month}/generate` → LLM 生成汇总 → 写入 `weekly_reviews` / `monthly_reviews`；候选操作走 `POST /api/v1/reviews/periods/{week|month}/candidate`；历史列表走 `GET /api/v1/reviews/periods/{week|month}/history`。遗留 `GET /api/v1/reviews/daily` 等日复盘接口保留但新 UI 不再调用
 
 **Coach**：`POST /api/v1/coach/stream`（SSE，受 `COACH_MVP_ENABLED` 控制，默认关闭）
 
@@ -112,14 +112,16 @@ echo/
 
 > **命名约定**：「登录会话」= `sessions`（认证令牌）；「纠错记录」= `corrections`（一次提交）。二者独立，勿混淆。
 >
-> 旧的 `session_conversations` / `messages` / `correction_reports` 与笔记表已随单条纠错改造删除（迁移 `b7c1d2e3f4a5`）；复盘相关表由 `e5f6a7b8c9d0` 创建。
+> 旧的 `session_conversations` / `messages` / `correction_reports` 与笔记表已随单条纠错改造删除（迁移 `b7c1d2e3f4a5`）；复盘相关表由 `e5f6a7b8c9d0` 创建；周/月复盘表由 `i0d1e2f3a4b5` 新增（`daily_reviews` 保留不动）。
 
 | 实体 | 说明 | 归属文档 |
 |------|------|----------|
 | `users` | 账号（MVP 固定种子账号，`username` / `password_hash` / `status`） | `01-Login.md` |
 | `sessions` | 登录会话（opaque token 的 SHA-256 哈希、有效期） | `01-Login.md` |
 | `corrections` | 单条纠错记录（原文 + 结构化报告 JSONB） | `02-Correction.md` |
-| `daily_reviews` | 每日复盘缓存（汇总 JSONB + 统计快照，用于判断过期） | 本文件 §4.3 |
+| `daily_reviews` | 每日复盘缓存（历史契约保留，新 UI 不再使用） | 本文件 §4.3 |
+| `weekly_reviews` | 周复盘缓存（汇总 JSONB + 统计快照） | 本文件 §4.3 |
+| `monthly_reviews` | 月复盘缓存（汇总 JSONB + 统计快照） | 本文件 §4.3 |
 | `knowledge_points` | 知识点（按 `pattern_key` 跨天全局去重） | 本文件 §4.3 |
 | `mistakes` | 错题集条目（引用纠错记录与知识点） | 本文件 §4.3 |
 
@@ -166,15 +168,104 @@ echo/
 
 | 表 | 关键字段 | 说明 |
 |----|----------|------|
-| `daily_reviews` | `user_id` / `review_date` / `timezone` / `summary` JSONB / `correction_count` / `error_count` / `source_last_at` | 唯一约束 `(user_id, review_date, timezone)`；`summary` 为 `{overview, issues[], suggestions[]}`；统计快照用于判断「新增纠错后是否过期」 |
-| `knowledge_points` | `user_id` / `pattern_key` / `title` / `rule` / `error_type` / `example` JSONB / `occurrence_count` / `instance_count` / `first_seen_at` / `last_seen_at` | 规则卡（主表）；唯一约束 `(user_id, pattern_key)`，跨天去重；`example` 为 AI 示范句 `{text, note}`，仅新建规则时生成一次；计数写入时维护，列表直接读 |
+| `daily_reviews` | `user_id` / `review_date` / `timezone` / `summary` JSONB / `correction_count` / `error_count` / `source_last_at` | **遗留保留**：唯一约束 `(user_id, review_date, timezone)`；数据与接口不动，新周/月复盘 UI 不读取也不写入 |
+| `weekly_reviews` | `id` / `user_id` / `week_start` / `timezone` / `summary` JSONB / `correction_count` / `error_count` / `source_last_at` / `source_max_correction_id` / `model` / `generated_at` / `created_at` / `updated_at` | 唯一约束 `(user_id, week_start, timezone)`；`week_start` 为本地周一日期；`summary` 结构见下 |
+| `monthly_reviews` | `id` / `user_id` / `month_start` / `timezone` / `summary` JSONB / `correction_count` / `error_count` / `source_last_at` / `source_max_correction_id` / `model` / `generated_at` / `created_at` / `updated_at` | 唯一约束 `(user_id, month_start, timezone)`；`month_start` 为本地当月 1 日；`summary` 结构同周复盘 |
+| `knowledge_points` | `user_id` / `pattern_key` / `title` / `rule` / `error_type` / `example` JSONB / `occurrence_count` / `instance_count` / `first_seen_at` / `last_seen_at` | 规则卡（主表）；唯一约束 `(user_id, pattern_key)`，跨天/跨周期去重；`example` 为 AI 示范句 `{text, note}`，仅新建规则时生成一次；计数写入时维护，列表直接读 |
 | `mistakes` | `user_id` / `knowledge_point_id`(NOT NULL) / `correction_id` / `error_type` / `source_text` / `fragment` / `fix` / `reason` | 错题实例（从表）；唯一约束 `(knowledge_point_id, correction_id, fragment)` 防重复记录；纠错记录删除时 `correction_id` 置空 |
 
+**周期与时间归一化**
+
+- `period` 仅接受 `week` / `month`，其他值返回 `400 INVALID_PERIOD`
+- `period_start` 归一化：`week` → 所在周的周一（`day - weekday`），`month` → 当月 1 日；跨年周允许（如 12 月末的周一可能落在 12 月，`period_end = period_start + 6 天` 可跨入次年）
+- `period_end`：`week` = `period_start + 6 天`；`month` = 当月最后一天（12 月自动跨年）
+- `timezone`：IANA 时区名（如 `Asia/Shanghai`）；空值或非法值回落到 `Asia/Shanghai`，响应返回归一化后的时区
+- 统计边界：按归一化时区的本地零点取半开区间 `[period_start 00:00 本地, period_end+1 天 00:00 本地)` 转 UTC，查询 `corrections.created_at >= start AND < end`
+- `days`：按该时区本地自然日聚合，返回有纠错的日期 `{date, correction_count, error_count}` 升序
+
+**缓存、过期与生成规则**
+
 - 复盘必须由用户手动触发，不自动调用 LLM；缓存命中时直接返回
-- 当天纠错条数、错误数或最后时间晚于快照时标记 `stale`，前端提示「重新生成」，仍不自动生成
-- 复盘候选只有「记录 / 忽略」两个动作；记录时 upsert 规则卡 + 追加实例，重复记录不产生新行
+- 统计快照字段：`correction_count`、`error_count`、`source_last_at`（周期内最后一条纠错时间）、`source_max_correction_id`（周期内最大纠错 ID）；任一与当前周期统计不一致即标记 `stale`，前端提示「重新生成」，仍不自动生成
+- `generated_at` **仅在成功生成时更新**；候选「记录/忽略」只改 `summary` JSON 中的候选状态，不改统计快照与 `generated_at`
+- 无纠错记录的周期调用生成返回 `400 REVIEW_EMPTY`，不写库不清空已有缓存
+- 并发保护：按 `(user_id, period, period_start, timezone)` 计算 key，使用 PostgreSQL 会话级 `pg_try_advisory_lock(hashtext(key))`；未抢到锁返回 `409 REVIEW_IN_PROGRESS`；生成过程在事务内，异常时整体 `rollback`（已有旧缓存不被破坏），`finally` 释放锁
+- 候选状态机：`review_action` 为 `none | recorded | ignored`；对候选「记录」时按 `pattern_key` upsert 规则卡 + 追加错题实例（重复记录幂等、不产生新行），并置 `knowledge_exists = true`、`knowledge_point_id` 为对应卡片 ID；「忽略」仅置 `ignored`；`knowledge_exists` 表示该 `pattern_key` 已在 `knowledge_points` 中存在（生成时即计算）
 - 计数口径：`occurrence_count = COUNT(DISTINCT correction_id)`（有 N 条句子犯过），`instance_count = COUNT(*)`（N 条例句），只统计用户记录过的实例
 - 知识卡列表按 `last_seen_at DESC, id DESC` 排序；列表不返回实例，进入详情后自动加载实例第一页（10 条）
+- 遗留日复盘接口 `GET /api/v1/reviews/daily`、`POST /api/v1/reviews/daily/generate`、`POST /api/v1/reviews/daily/candidate` 与 `daily_reviews` 表原样保留以兼容旧调用，新复盘页只使用周/月周期接口
+
+**周期复盘 `summary` JSON 结构**
+
+```json
+{
+  "overview": "本周期概览（中文）",
+  "issues": [
+    {
+      "pattern_key": "tense:past-time-base-verb",
+      "type": "时态错误",
+      "title": "规则名",
+      "rule": "一句中文规则",
+      "count": 3,
+      "advice": "练习建议",
+      "examples": [
+        {"source": "原句", "fragment": "片段", "fix": "修正", "correction_id": "uuid"}
+      ],
+      "knowledge_point_id": "uuid | null",
+      "knowledge_exists": false,
+      "review_action": "none | recorded | ignored"
+    }
+  ],
+  "suggestions": ["中文建议"]
+}
+```
+
+- `pattern_key` 为稳定规则键，是候选操作与知识沉淀的定位键（不再用数组下标）；同一份 summary 内不允许重复 `pattern_key`（重复视为 LLM 返回非法）
+- `examples` 最多 3 条，生成后按 `(source_text, fragment, fix)` 回填 `correction_id`，匹配不到的示例被丢弃
+
+**周期复盘接口**
+
+| 接口 | 请求 | 响应 / 说明 |
+|------|------|-------------|
+| `GET /api/v1/reviews/periods/{period}` | query `period_start`（必填日期）、`timezone`（默认 `Asia/Shanghai`） | `PeriodReviewResponse`；未生成时 `review=null`；`400 INVALID_PERIOD` |
+| `POST /api/v1/reviews/periods/{period}/generate` | body `{period_start, timezone?}` | `PeriodReviewResponse`；`400 INVALID_PERIOD` / `REVIEW_EMPTY`，`409 REVIEW_IN_PROGRESS`，`502 LLM_INVALID_RESPONSE` / `LLM_UNAVAILABLE`，`504 LLM_TIMEOUT` |
+| `POST /api/v1/reviews/periods/{period}/candidate` | body `{period_start, timezone?, pattern_key, action: "record"|"ignore"}` | 返回更新后的 `PeriodReviewResponse`；`400 REVIEW_CANDIDATE_INVALID`（复盘不存在/候选不存在/不支持的动作）；`action` 非枚举值时由请求校验返回 `400 VALIDATION_ERROR` |
+| `GET /api/v1/reviews/periods/{period}/history` | query `timezone?`、`limit`（1~50，默认 10）、`offset`（≥0，默认 0）、`today?`（可选日期覆盖，默认时区本地今天，主要用于测试） | `PeriodHistoryResponse`；`400 INVALID_PERIOD` |
+
+`PeriodReviewResponse`：
+
+```json
+{
+  "period": "week",
+  "period_start": "2026-12-21",
+  "period_end": "2026-12-27",
+  "timezone": "Asia/Shanghai",
+  "correction_count": 12,
+  "error_count": 18,
+  "days_with_corrections": 4,
+  "days": [{"date": "2026-12-21", "correction_count": 3, "error_count": 5}],
+  "review": { "overview": "...", "issues": [], "suggestions": [] },
+  "stale": false,
+  "generated_at": "2026-12-28T02:00:00Z"
+}
+```
+
+**历史列表规则**
+
+- 周期序列从「当前周期」倒序到「最早一条纠错所在周期」；若用户没有任何纠错，只返回当前周期一条（`no_corrections`）；`offset/limit` 在该序列上分页
+- 每条 `PeriodHistoryItem` 字段：`period_start` / `period_end` / `status` / `correction_count` / `error_count` / `generated_at` / `sedimented` / `candidate_total`
+- `status` 判定优先级：`correction_count == 0` → `no_corrections`；无缓存 → `not_reviewed`；快照过期 → `stale`；否则 `reviewed`
+- `candidate_total = len(issues)`；`sedimented = issues 中 knowledge_exists == true 或 review_action == "recorded" 的数量`；前端进度百分比 = `round(sedimented / candidate_total * 100)`（`candidate_total == 0` 时不展示/记为 0）
+- 响应 `{items, has_more, next_offset}`，`has_more=false` 时 `next_offset=null`
+
+**周期复盘 LLM 调用**
+
+- 提示词任务：生成使用 `TASK: PERIOD_REVIEW`（输出 `overview/issues/suggestions` 单 JSON），分块合并使用 `TASK: PERIOD_REVIEW_MERGE`（按 `pattern_key` 合并、`count` 求和、每 issue 最多 3 条示例）
+- 分块阈值：周期内纠错 `<= 60` 条单次调用；`> 60` 条先按本地自然日分组，再按每块 60 条切分，逐块生成部分摘要，最后调用一次合并提示词得到最终摘要
+- 所有调用使用 `json_mode=True`、`thinking=False`、`reasoning_effort="low"`；返回 JSON 用 `PeriodReviewSummary` 校验，非法/重复 `pattern_key` 整体失败并 rollback（不落库、不改旧缓存）
+- `LLM_MODE=mock` 为 `TASK: PERIOD_REVIEW` / `TASK: PERIOD_REVIEW_MERGE` 提供确定性 Mock 响应，支持端到端与后端测试
+
+**知识点接口**
 
 | 接口 | 说明 |
 |------|------|
@@ -212,6 +303,7 @@ echo/
 | 400 | 请求参数校验失败 |
 | 401 | 未登录 / 令牌失效 |
 | 404 | 资源不存在 |
+| 409 | 资源冲突（如周期复盘正在生成 `REVIEW_IN_PROGRESS`） |
 | 429 | 限流（LLM 成本控制预留） |
 | 500 | 服务异常 |
 | 502 | LLM 返回无效（非流式接口，如复盘生成校验失败） |
@@ -244,6 +336,7 @@ echo/
 - 纠错与复盘均要求模型输出 JSON，后端用 Pydantic 校验；校验失败不落库
 - 流式链路使用增量 JSON 解析，只把已闭合的字段转成事件，避免半截字符串上屏
 - 纠错提示词只定义 `errors` + `rewrites`；复盘提示词负责归并同类问题、生成知识点候选
+- 周期复盘提示词任务：`TASK: PERIOD_REVIEW`（≤60 条纠错单次生成，>60 条按本地自然日分块，每块 60 条）与 `TASK: PERIOD_REVIEW_MERGE`（合并部分摘要），输出结构与校验细节见 §4.3
 
 ### 6.3 SSE 事件契约
 
@@ -339,6 +432,8 @@ echo/
 ---
 
 **变更记录**
+
+- V2.1 · 2026-12 · **周/月复盘技术设计同步**：§4.1/§2.2/§2.3 补充 `weekly_reviews` / `monthly_reviews` 与周期复盘链路；§4.3 新增周期表字段与唯一约束、时间归一化与本地零点边界、快照过期规则（`source_last_at` / `source_max_correction_id`，`generated_at` 仅成功生成更新）、周期接口与错误码（`INVALID_PERIOD` / `REVIEW_EMPTY` / `REVIEW_IN_PROGRESS` / `REVIEW_CANDIDATE_INVALID`）、历史状态与进度口径、候选字段（`knowledge_exists` / `review_action` / 稳定 `pattern_key`）、LLM 任务与 60 条分块阈值/事务回滚/advisory lock；明确 `daily_reviews` 与日复盘接口遗留保留；§5.2 增加 409；§6.2 补充周期复盘提示词任务；迁移 `i0d1e2f3a4b5`
 
 - V2.0 · 2026-12 · **与实现对齐**：删除 `session_conversations` / `messages` / `correction_reports` / 笔记模型，改为 `corrections` + 复盘三表；纠错改为 SSE 流式并新增事件契约（§6.3）；模块/请求链路/项目结构按当前代码重写；环境变量清单移除 `LLM_TEMPERATURE`、`LLM_ENABLE_THINKING`，补 `LLM_THINKING_*`、`COACH_MVP_ENABLED`、`WEB_PORT`；部署拓扑改为宿主 nginx + 回环端口
 
