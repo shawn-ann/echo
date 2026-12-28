@@ -242,6 +242,101 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
             ensure_ascii=False,
         )
 
+    if "TASK: PERIOD_REVIEW_MERGE" in system:
+        partial_summaries = []
+        try:
+            payload = json.loads(
+                last.split("---BEGIN DATA---", 1)[1].split("---END DATA---", 1)[0]
+            )
+            partial_summaries = payload.get("partial_summaries") or []
+        except Exception:
+            partial_summaries = []
+        merged: dict[str, dict[str, Any]] = {}
+        overviews: list[str] = []
+        suggestions: list[str] = []
+        for partial in partial_summaries:
+            overview = partial.get("overview") or ""
+            if overview and overview not in overviews:
+                overviews.append(overview)
+            for suggestion in partial.get("suggestions") or []:
+                if suggestion and suggestion not in suggestions:
+                    suggestions.append(suggestion)
+            for issue in partial.get("issues") or []:
+                key = issue.get("pattern_key", "")
+                if key not in merged:
+                    merged[key] = {
+                        "pattern_key": key,
+                        "type": issue.get("type", "语法错误"),
+                        "title": issue.get("title", "模拟知识点"),
+                        "rule": issue.get("rule", "") or "模拟规则",
+                        "count": int(issue.get("count", 1) or 0),
+                        "advice": issue.get("advice", "") or "建议复习这条规则",
+                        "examples": list(issue.get("examples") or [])[:3],
+                    }
+                else:
+                    target = merged[key]
+                    target["count"] += int(issue.get("count", 1) or 0)
+                    for example in issue.get("examples") or []:
+                        if len(target["examples"]) >= 3:
+                            break
+                        target["examples"].append(example)
+        issues = sorted(merged.values(), key=lambda item: item["count"], reverse=True)
+        return json.dumps(
+            {
+                "overview": " ".join(overviews),
+                "issues": issues,
+                "suggestions": suggestions,
+            },
+            ensure_ascii=False,
+        )
+
+    if "TASK: PERIOD_REVIEW" in system:
+        corrections = []
+        try:
+            payload = json.loads(
+                last.split("---BEGIN DATA---", 1)[1].split("---END DATA---", 1)[0]
+            )
+            corrections = payload.get("corrections") or []
+        except Exception:
+            corrections = []
+        issues = []
+        seen_types: set[str] = set()
+        for correction in corrections:
+            for error in correction.get("errors") or []:
+                error_type = error.get("type", "") or "语法错误"
+                if error_type in seen_types:
+                    continue
+                seen_types.add(error_type)
+                issues.append(
+                    {
+                        "pattern_key": f"mock:{error_type}",
+                        "type": error_type,
+                        "title": "模拟知识点",
+                        "rule": error.get("reason", "") or "模拟规则",
+                        "count": 1,
+                        "advice": "建议复习这条规则",
+                        "examples": [
+                            {
+                                "source": correction.get("source", ""),
+                                "fragment": error.get("fragment", ""),
+                                "fix": error.get("fix", ""),
+                            }
+                        ],
+                    }
+                )
+                if len(issues) >= 3:
+                    break
+            if len(issues) >= 3:
+                break
+        return json.dumps(
+            {
+                "overview": "本周期主要问题是时态和冠词。",
+                "issues": issues,
+                "suggestions": ["复习过去时间词的动词形式"],
+            },
+            ensure_ascii=False,
+        )
+
     if "TASK: KNOWLEDGE_EXAMPLE" in system:
         return json.dumps(
             {
