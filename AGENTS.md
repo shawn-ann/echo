@@ -54,6 +54,16 @@ High-signal guidance for OpenCode sessions. Echo = LLM-powered English-correctio
 - Data model: `users` / `sessions` (login sessions, DB-backed) / `session_conversations` / `messages` / `correction_reports` (JSONB). **Login session ≠ conversation** — don't confuse them.
 - MVP is **single-turn correction only** (follow-up/追问 was removed; migration `a1b2c3d4e5f6_drop_follow_up_message_types`).
 
+## Skills & workflow
+
+Skills are installed globally on this machine in `~/.agents/skills/` (tracked by `~/.agents/.skill-lock.json`), which OpenCode discovers automatically for every project. Install/update globally with `npx skills add <owner/repo> -g -a opencode -s <skill> -y`; do not commit copies into this repo. Do not hand-edit installed skills; change the upstream source or use `skill-creator` to author Echo-specific skills.
+
+- **PRD / requirements stage: `grill-me` first.** Before writing a PRD or locking product behavior, run `grill-me` (it delegates to `grilling`) to stress-test the idea with round-based questions and surface hidden assumptions. `grill-me` is manual-invocation-only (`disable-model-invocation: true`) — invoke it via `@grill-me` or an explicit user request. Then write the PRD with `prd-writer` under `PRD/`.
+- **Implementation stage: `superpowers` is the single primary engineering workflow.** Once the PRD / requirements are settled, use `superpowers` skills for planning, TDD, execution, review, and verification (`writing-plans`, `test-driven-development`, `executing-plans` / `subagent-driven-development`, `requesting-code-review`, `verification-before-completion`). Do **not** re-run `grill-me` for routine implementation, and do not run superpowers `brainstorming` and `grill-me` on the same task — pick `grill-me` for the discovery/PRD phase and superpowers for delivery.
+- **Engineering additions:** `superpowers` stays the only end-to-end process. For React 19 frontend work, apply `vercel-react-best-practices` and `vercel-composition-patterns` from `vercel-labs/agent-skills`. Use `skill-creator` (`anthropics/skills`) when adding a reusable Echo-specific skill.
+- **UI/UX:** for new pages or redesigns, load `frontend-design` (`anthropics/skills`) before writing UI code to establish a deliberate visual direction. Before shipping UI changes, run `web-design-guidelines` (`vercel-labs/agent-skills`) as the accessibility/UX quality gate. Add `interface-design` later only if a persistent design system file is needed across many screens.
+- **Avoid overlap:** do not enable multiple competing end-to-end frameworks or multiple UI-generation skills at once; they duplicate instructions and bloat context.
+
 ## Conventions
 
 - Chinese is the working language for docs, commit messages, and PRDs (`PRD/`, `docs/tech-design/`). Match this.
