@@ -33,6 +33,13 @@ logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 REWRITE_ORDER = ("formal", "casual", "minimal")
 
+CORRECTION_MODE_INSTRUCTION = """
+
+## Correction mode (highest priority)
+
+This request is from the single-sentence correction editor. Always treat the user's message as an English draft to correct, even if it is short (fewer than 8 words) or phrased as a question. Never answer the question or reply with plain text. You MUST output exactly one correction JSON object with `errors` and all three `rewrites` variants as specified above.
+"""
+
 
 def storage_report(correction: CoachCorrection) -> dict[str, Any]:
     rewrites: list[dict[str, Any]] = []
@@ -77,7 +84,7 @@ async def save_correction(
 
 def build_correction_messages(content: str) -> list[dict[str, str]]:
     return [
-        {"role": "system", "content": COACH_SYSTEM_PROMPT},
+        {"role": "system", "content": COACH_SYSTEM_PROMPT + CORRECTION_MODE_INSTRUCTION},
         {"role": "user", "content": content},
     ]
 

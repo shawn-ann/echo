@@ -349,6 +349,9 @@ def _default_responder(messages: list[dict[str, Any]]) -> str:
             ensure_ascii=False,
         )
 
+    if "Correction mode (highest priority)" in system:
+        return _correction_mock_response(last)
+
     if "You are an English coach" in system:
         return _coach_mock_response(last)
 
@@ -508,7 +511,37 @@ def _coach_mock_response(last_user: str) -> str:
             "open 一般只用于门、窗等可物理开合的东西。\n"
             "例如：Could you turn on the light? 比 Could you open the light? 自然得多。"
         )
+    return _correction_mock_response(last_user)
 
+
+def _correction_mock_response(last_user: str) -> str:
+    """Mock correction mode: always returns correction JSON, even for short questions."""
+    text = last_user.strip()
+    if "Mandrin" in text:
+        fixed = text.replace("Mandrin", "Mandarin")
+        return json.dumps(
+            {
+                "errors": [
+                    {
+                        "severity": "Major",
+                        "fragment": "Mandrin",
+                        "type": "拼写错误",
+                        "reason": "“普通话”的正确拼写是 Mandarin。",
+                        "fix": "Mandarin",
+                    }
+                ],
+                "rewrites": {
+                    "formal": {
+                        "text": fixed,
+                        "note": "修正拼写，保持原句语气。",
+                    },
+                    "casual": {"text": fixed, "note": "日常表达自然。"},
+                    "minimal": {"text": fixed},
+                },
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
     return json.dumps(
         {
             "errors": [

@@ -55,10 +55,10 @@ def parse_events(raw: str):
     return events
 
 
-async def collect(client):
+async def collect(client, content: str = "Yesterday I go to school."):
     raw = ""
     async for chunk in stream_correction_events(
-        "Yesterday I go to school.", FakeRequest(), client
+        content, FakeRequest(), client
     ):
         raw += chunk
     return parse_events(raw)
@@ -100,7 +100,23 @@ def test_build_messages_uses_coach_prompt_without_history():
     assert len(messages) == 2
     assert messages[0]["role"] == "system"
     assert "English coach" in messages[0]["content"]
+    assert "Correction mode (highest priority)" in messages[0]["content"]
     assert messages[1] == {"role": "user", "content": "She go."}
+
+
+async def test_short_question_is_corrected_in_mock():
+    from app.services.llm_client import MockLLMClient
+
+    events = await collect(
+        MockLLMClient(), "So you can speak Mandrin now? "
+    )
+    done = events[-1]
+    assert done[0] == "done"
+    report = done[1]["report"]
+    assert report is not None
+    assert report["errors"][0]["fragment"] == "Mandrin"
+    assert report["errors"][0]["fix"] == "Mandarin"
+    assert set(report["rewrites"]) == {"formal", "casual", "minimal"}
 
 
 def test_request_requires_correction_mode():
